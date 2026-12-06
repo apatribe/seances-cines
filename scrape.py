@@ -98,32 +98,61 @@ def seances_salle(id_salle, jour):
     return infos, seances
 
 
+def lire_choix():
+    """Lit cinemas.txt : une ligne par cinéma, 'CODE  Nom'. Retourne {code: nom}."""
+    choix = {}
+    if os.path.exists("cinemas.txt"):
+        with open("cinemas.txt", encoding="utf-8") as f:
+            for ligne in f:
+                ligne = ligne.split("#", 1)[0].strip()
+                if not ligne:
+                    continue
+                morceaux = ligne.split(None, 1)
+                if re.fullmatch(r"[A-Z]\d{4}", morceaux[0]):
+                    choix[morceaux[0]] = morceaux[1] if len(morceaux) > 1 else ""
+                else:
+                    print(f"Ligne ignorée dans cinemas.txt : {ligne!r}")
+    return choix
+
+
+def ecrire_liste(salles):
+    """Écrit liste_cinemas.txt : tous les cinémas trouvés, à copier dans cinemas.txt."""
+    if not salles:
+        return
+    with open("liste_cinemas.txt", "w", encoding="utf-8") as f:
+        for code, nom in sorted(salles.items(), key=lambda x: x[1].lower()):
+            f.write(f"{code}  {nom}\n")
+
+
 def main():
     tz = ZoneInfo("Europe/Paris")
     aujourdhui = datetime.now(tz).date()
     jours = [(aujourdhui + timedelta(days=i)).isoformat() for i in range(NB_JOURS)]
 
-    salles = decouvrir_salles()
-    if os.path.exists("config.json"):
-        with open("config.json", encoding="utf-8") as f:
-            for extra in json.load(f).get("extra_ids", []):
-                salles.setdefault(extra, extra)
-    print(f"{len(salles)} cinémas à vérifier")
+    disponibles = decouvrir_salles()
+    ecrire_liste(disponibles)
+    choisis = lire_choix()
+    if choisis:
+        salles, filtrer_paris = choisis, False
+        print(f"{len(salles)} cinémas choisis dans cinemas.txt")
+    else:
+        salles, filtrer_paris = disponibles, True
+        print(f"cinemas.txt est vide : tous les cinémas de Paris trouvés ({len(salles)})")
     if not salles:
-        print("ERREUR : aucun cinéma trouvé (Allociné bloque peut-être les requêtes).")
+        print("ERREUR : aucun cinéma à traiter (Allociné bloque peut-être les requêtes).")
         sys.exit(1)
 
     cinemas, toutes = {}, []
     for id_salle, nom_liste in salles.items():
         infos, s = seances_salle(id_salle, jours[0])
         cp = infos.get("cp", "")
-        if cp and not cp.startswith("75"):
+        if filtrer_paris and cp and not cp.startswith("75"):
             continue  # hors Paris intra-muros
         for jour in jours[1:]:
             _, plus = seances_salle(id_salle, jour)
             s += plus
-        cinemas[id_salle] = {"nom": infos.get("nom") or nom_liste,
-                             "adresse": infos.get("adresse", "")}
+        nom = (nom_liste if choisis else infos.get("nom")) or infos.get("nom") or nom_liste or id_salle
+        cinemas[id_salle] = {"nom": nom, "adresse": infos.get("adresse", "")}
         # supprime les doublons éventuels
         vus = set()
         for x in s:
@@ -131,7 +160,7 @@ def main():
             if cle not in vus:
                 vus.add(cle)
                 toutes.append(x)
-        print(f"{cinemas[id_salle]['nom']} : {len(vus)} séances")
+        print(f"{nom} : {len(vus)} séances")
 
     if not toutes:
         print("ERREUR : aucune séance récupérée.")
