@@ -20,6 +20,7 @@ HEADERS = {
     "Accept-Language": "fr-FR,fr;q=0.9",
     "Accept": "text/html,application/json,*/*",
 }
+AFFICHES = {}         # titre du film -> adresse de l'affiche
 
 
 def get(url):
@@ -82,6 +83,10 @@ def seances_salle(id_salle, jour):
         for res in resultats:
             film = res.get("movie") or {}
             titre = film.get("title") or film.get("originalTitle") or "?"
+            poster = film.get("poster")
+            url_affiche = poster.get("url") if isinstance(poster, dict) else poster
+            if isinstance(url_affiche, str) and url_affiche.startswith("http"):
+                AFFICHES.setdefault(titre, url_affiche)
             horaires = res.get("showtimes") or {}
             for cle, version in (("original", "VO"), ("original_st", "VO"),
                                  ("dubbed", "VF"), ("local", "VF"), ("multiple", "VF")):
@@ -167,10 +172,13 @@ def main():
         sys.exit(1)
 
     toutes.sort(key=lambda x: (x["date"], x["heure"], x["film"]))
+    films = {x["film"] for x in toutes}
+    affiches = {t: u for t, u in AFFICHES.items() if t in films}
     with open("data.json", "w", encoding="utf-8") as f:
         json.dump({"maj": datetime.now(tz).isoformat(timespec="minutes"), "jours": jours,
-                   "cinemas": cinemas, "seances": toutes}, f, ensure_ascii=False)
-    print(f"OK : {len(cinemas)} cinémas, {len(toutes)} séances")
+                   "cinemas": cinemas, "seances": toutes,
+                   "affiches": affiches}, f, ensure_ascii=False)
+    print(f"OK : {len(cinemas)} cinémas, {len(toutes)} séances, {len(affiches)} affiches")
 
 
 if __name__ == "__main__":
