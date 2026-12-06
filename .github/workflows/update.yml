@@ -22,6 +22,6 @@ jobs:
         run: |
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add data.json
+          git add data.json liste_cinemas.txt
           git diff --cached --quiet || git commit -m "Mise à jour des séances"
           git push
