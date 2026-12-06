@@ -1,1 +1,154 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#15181d">
+<title>Séances à Paris</title>
+<style>
+  :root {
+    --fond: #f2f4f6; --carte: #ffffff; --texte: #15181d; --doux: #5d6672;
+    --trait: #d9dee4; --accent: #c4302b; --accent-texte: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fond: #101318; --carte: #1a1e25; --texte: #eef1f4; --doux: #98a2ae;
+            --trait: #2b313a; --accent: #ff6b5e; --accent-texte: #101318; }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--fond); color: var(--texte);
+         font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         padding-bottom: env(safe-area-inset-bottom, 0); }
+  header { position: sticky; top: 0; z-index: 5; background: var(--fond);
+           padding: calc(env(safe-area-inset-top, 0px) + 10px) 14px 10px;
+           border-bottom: 1px solid var(--trait); }
+  .jours { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding-bottom: 8px; }
+  .jours::-webkit-scrollbar { display: none; }
+  .jours button { flex: none; border: 1px solid var(--trait); background: var(--carte); color: var(--texte);
+                  border-radius: 999px; padding: 7px 13px; font: inherit; font-size: 14px; text-transform: capitalize; }
+  .jours button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--accent-texte); font-weight: 600; }
+  .barre { display: flex; gap: 8px; }
+  .barre input[type=search] { flex: 1; min-width: 0; border: 1px solid var(--trait); background: var(--carte); color: var(--texte);
+                              border-radius: 10px; padding: 10px 12px; font: inherit; }
+  .barre button { border: 1px solid var(--trait); background: var(--carte); color: var(--texte); border-radius: 10px;
+                  padding: 0 14px; font: inherit; font-size: 14px; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .options { margin-top: 8px; font-size: 14px; color: var(--doux); display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .options label { display: flex; gap: 6px; align-items: center; }
+  #panneau { display: none; margin-top: 10px; background: var(--carte); border: 1px solid var(--trait); border-radius: 12px;
+             padding: 10px 12px; max-height: 50vh; overflow-y: auto; }
+  #panneau.ouvert { display: block; }
+  #panneau .actions { display: flex; gap: 8px; margin-bottom: 6px; }
+  #panneau .actions button { border: 0; background: none; color: var(--accent); font: inherit; font-size: 14px; padding: 4px 0; }
+  #panneau label { display: flex; gap: 10px; align-items: center; padding: 7px 0; border-top: 1px solid var(--trait); }
+  main { padding: 6px 14px 40px; max-width: 720px; margin: 0 auto; }
+  .heure { display: grid; grid-template-columns: 52px 1fr; gap: 0 10px; padding: 14px 0 4px; }
+  .heure > h2 { margin: 0; font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent); line-height: 1.1; }
+  .seance { display: grid; grid-template-columns: 52px 1fr; gap: 10px; padding: 9px 0; border-top: 1px solid var(--trait); }
+  .seance .h { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .seance .film { font-weight: 600; }
+  .seance .lieu { color: var(--doux); font-size: 14px; }
+  .vo { display: inline-block; font-size: 12px; font-weight: 700; border: 1px solid currentColor; border-radius: 4px; padding: 0 4px; margin-left: 6px; color: var(--accent); vertical-align: 1px; }
+  .vide, .maj { color: var(--doux); text-align: center; padding: 28px 0; }
+  .maj { font-size: 13px; padding: 6px 0; }
+  @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<header>
+  <div class="jours" id="jours" role="group" aria-label="Choisir le jour"></div>
+  <div class="barre">
+    <input type="search" id="recherche" placeholder="Titre d'un film" aria-label="Rechercher un film" autocomplete="off">
+    <button id="btn-cinemas" aria-expanded="false" aria-controls="panneau">Cinémas</button>
+  </div>
+  <div class="options">
+    <label><input type="checkbox" id="futures" checked> Séances à venir seulement</label>
+  </div>
+  <div id="panneau"></div>
+</header>
+<main id="liste"><p class="vide">Chargement…</p></main>
+<p class="maj" id="maj"></p>
 
+<script>
+const $ = s => document.querySelector(s);
+let DATA = null, jour = null;
+let masques = new Set();
+try { masques = new Set(JSON.parse(localStorage.getItem("cinemas_masques") || "[]")); } catch (e) {}
+const sauver = () => { try { localStorage.setItem("cinemas_masques", JSON.stringify([...masques])); } catch (e) {} };
+const norm = s => (s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const aujourdhui = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Paris" });
+const maintenant = () => new Date().toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" });
+
+fetch("data.json?v=" + Date.now()).then(r => r.json()).then(d => {
+  DATA = d;
+  const auj = aujourdhui();
+  jour = d.jours.includes(auj) ? auj : d.jours[0];
+  $("#maj").textContent = "Mis à jour le " + new Date(d.maj).toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
+  dessinerJours(); dessinerPanneau(); afficher();
+}).catch(() => { $("#liste").innerHTML = '<p class="vide">Impossible de charger les séances. Vérifie que data.json existe.</p>'; });
+
+function dessinerJours() {
+  const zone = $("#jours"); zone.innerHTML = "";
+  DATA.jours.forEach(j => {
+    const b = document.createElement("button");
+    b.textContent = j === aujourdhui() ? "Aujourd'hui" : new Date(j + "T12:00:00").toLocaleDateString("fr-FR", { weekday: "short", day: "numeric" });
+    b.setAttribute("aria-pressed", j === jour);
+    b.onclick = () => { jour = j; dessinerJours(); afficher(); };
+    zone.appendChild(b);
+  });
+}
+
+function dessinerPanneau() {
+  const p = $("#panneau"); p.innerHTML = "";
+  const actions = document.createElement("div"); actions.className = "actions";
+  [["Tout afficher", () => masques.clear()], ["Tout masquer", () => Object.keys(DATA.cinemas).forEach(i => masques.add(i))]].forEach(([t, f]) => {
+    const b = document.createElement("button"); b.textContent = t;
+    b.onclick = () => { f(); sauver(); dessinerPanneau(); afficher(); };
+    actions.appendChild(b);
+  });
+  p.appendChild(actions);
+  Object.entries(DATA.cinemas).sort((a, b) => a[1].nom.localeCompare(b[1].nom, "fr")).forEach(([id, c]) => {
+    const l = document.createElement("label"), cb = document.createElement("input");
+    cb.type = "checkbox"; cb.checked = !masques.has(id);
+    cb.onchange = () => { cb.checked ? masques.delete(id) : masques.add(id); sauver(); afficher(); };
+    l.append(cb, document.createTextNode(c.nom));
+    p.appendChild(l);
+  });
+}
+
+function afficher() {
+  const q = norm($("#recherche").value.trim());
+  const aVenir = $("#futures").checked && jour === aujourdhui();
+  const h = maintenant();
+  const lignes = DATA.seances.filter(s => s.date === jour && !masques.has(s.cinema) &&
+    (!q || norm(s.film).includes(q)) && (!aVenir || s.heure >= h));
+  const zone = $("#liste"); zone.innerHTML = "";
+  if (!lignes.length) { zone.innerHTML = '<p class="vide">Aucune séance avec ces filtres.</p>'; return; }
+  let heureCourante = null;
+  lignes.forEach(s => {
+    const hh = s.heure.slice(0, 2);
+    if (hh !== heureCourante) {
+      heureCourante = hh;
+      const t = document.createElement("div"); t.className = "heure";
+      t.innerHTML = "<h2></h2>"; t.firstChild.textContent = hh + " h";
+      zone.appendChild(t);
+    }
+    const d = document.createElement("div"); d.className = "seance";
+    const a = document.createElement("div"); a.className = "h"; a.textContent = s.heure;
+    const b = document.createElement("div");
+    const f = document.createElement("div"); f.className = "film"; f.textContent = s.film;
+    if (s.version === "VO") { const v = document.createElement("span"); v.className = "vo"; v.textContent = "VO"; f.appendChild(v); }
+    const c = document.createElement("div"); c.className = "lieu"; c.textContent = (DATA.cinemas[s.cinema] || {}).nom || s.cinema;
+    b.append(f, c); d.append(a, b); zone.appendChild(d);
+  });
+}
+
+$("#recherche").addEventListener("input", afficher);
+$("#futures").addEventListener("change", afficher);
+$("#btn-cinemas").addEventListener("click", e => {
+  const ouvert = $("#panneau").classList.toggle("ouvert");
+  e.currentTarget.setAttribute("aria-expanded", ouvert);
+});
+</script>
+</body>
+</html>
