@@ -6,8 +6,10 @@ import re
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta
+from math import asin, cos, radians, sin, sqrt
 from zoneinfo import ZoneInfo
 
 BASE = "https://www.allocine.fr"
@@ -21,6 +23,12 @@ HEADERS = {
     "Accept": "text/html,application/json,*/*",
 }
 AFFICHES = {}         # titre du film -> adresse de l'affiche
+DUREES = {}           # titre du film -> durée au format 1h34
+GEOCODAGE = "https://api-adresse.data.gouv.fr/search/"
+IDFM = "https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/arrets-lignes/records"
+LIEUX_FICHIER = "lieux.json"
+RAYON = 600           # mètres autour du cinéma pour chercher métro et bus
+_exemple_affiche = [False]
 
 
 def get(url):
@@ -30,8 +38,10 @@ def get(url):
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.read().decode("utf-8", "replace")
         except urllib.error.HTTPError as e:
-            print(f"  HTTP {e.code} : {url}")
-            if e.code == 404:
+            print(f"  HTTP {e.code} : {url[:150]}")
+            if e.code in (400, 404):
+                if e.code == 400:
+                    print("  Réponse :", e.read()[:200])
                 return None
             time.sleep(5 * (essai + 1))
         except Exception as e:  # réseau, délai dépassé...
@@ -87,6 +97,9 @@ def seances_salle(id_salle, jour):
             url_affiche = poster.get("url") if isinstance(poster, dict) else poster
             if isinstance(url_affiche, str) and url_affiche.startswith("http"):
                 AFFICHES.setdefault(titre, url_affiche)
+            duree = formater_duree(film.get("runtime") or film.get("duration"))
+            if duree:
+                DUREES.setdefault(titre, duree)
             horaires = res.get("showtimes") or {}
             for cle, version in (("original", "VO"), ("original_st", "VO"),
                                  ("dubbed", "VF"), ("local", "VF"), ("multiple", "VF")):
@@ -101,6 +114,140 @@ def seances_salle(id_salle, jour):
             break
         page += 1
     return infos, seances
+
+
+def formater_duree(val):
+    """Convertit une durée (texte ou nombre) en '1h34', ou '45 min' si moins d'une heure."""
+    minutes = None
+    if isinstance(val, (int, float)) and val > 0:
+        minutes = round(val / 60) if val > 600 else round(val)   # secondes ou minutes
+    elif isinstance(val, str):
+        m = re.search(r"(\d+)\s*h\s*(\d+)?", val, re.I)
+        if m:
+            minutes = int(m.group(1)) * 60 + int(m.group(2) or 0)
+        else:
+            m = re.search(r"(\d+)\s*min", val, re.I)
+            if m:
+                minutes = int(m.group(1))
+    if not minutes:
+        return None
+    h, mn = divmod(minutes, 60)
+    return f"{h}h{mn:02d}" if h else f"{mn} min"
+
+
+def distance_m(lat1, lon1, lat2, lon2):
+    p, q = radians(lat2 - lat1) / 2, radians(lon2 - lon1) / 2
+    a = sin(p) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(q) ** 2
+    return 12742000 * asin(sqrt(a))
+
+
+def geocoder(adresse):
+    """Adresse -> (latitude, longitude, adresse normalisée) via l'API adresse.data.gouv.fr."""
+    q = adresse if "paris" in adresse.lower() else adresse + " Paris"
+    txt = get(GEOCODAGE + "?limit=1&q=" + urllib.parse.quote(q))
+    try:
+        f = json.loads(txt)["features"][0]
+        lon, lat = f["geometry"]["coordinates"]
+        return lat, lon, f["properties"].get("label")
+    except (TypeError, ValueError, KeyError, IndexError):
+        print(f"  Adresse non trouvée : {adresse}")
+        return None
+
+
+def coord(rec):
+    pg = rec.get("pointgeo")
+    try:
+        if isinstance(pg, dict):
+            return float(pg["lat"]), float(pg["lon"])
+        return float(rec["stop_lat"]), float(rec["stop_lon"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def arrets_autour(lat, lon):
+    """Arrêts Île-de-France Mobilités dans RAYON mètres. Retourne [(distance, enregistrement)]."""
+    dlat = RAYON / 111000
+    dlon = dlat / cos(radians(lat))
+    essais = [
+        f"within_distance(pointgeo, geom'POINT({lon} {lat})', {RAYON}m)",
+        f"stop_lat>{lat - dlat} and stop_lat<{lat + dlat} and stop_lon>{lon - dlon} and stop_lon<{lon + dlon}",
+    ]
+    for where in essais:
+        recs, offset = [], 0
+        while offset < 1000:
+            txt = get(IDFM + "?limit=100&offset=%d&where=%s" % (offset, urllib.parse.quote(where)))
+            if not txt:
+                break
+            try:
+                lot = json.loads(txt).get("results") or []
+            except ValueError:
+                break
+            recs += lot
+            if len(lot) < 100:
+                break
+            offset += 100
+        if recs:
+            if not _exemple_affiche[0]:
+                _exemple_affiche[0] = True
+                print("  Exemple d'arrêt reçu :", json.dumps(recs[0], ensure_ascii=False)[:300])
+            res = []
+            for r in recs:
+                c = coord(r)
+                if c:
+                    res.append((distance_m(lat, lon, c[0], c[1]), r))
+            return res
+    return []
+
+
+def mode_arret(rec):
+    return (rec.get("mode") or "").lower().replace("é", "e")
+
+
+def cle_ligne(x):
+    m = re.match(r"\d+", x)
+    return (int(m.group()) if m else 999, x)
+
+
+def meilleur(rows, modes):
+    """Arrêt le plus proche parmi les modes donnés : {nom, lignes, m}, ou None."""
+    cand = sorted([(d, r) for d, r in rows if mode_arret(r) in modes], key=lambda x: x[0])
+    if not cand:
+        return None
+    d0, r0 = cand[0]
+    nom = r0.get("stop_name")
+    lignes = {str(r.get("shortname") or r.get("route_short_name") or "").strip()
+              for d, r in cand if r.get("stop_name") == nom and d <= d0 + 150}
+    return {"nom": nom, "lignes": sorted(lignes - {""}, key=cle_ligne), "m": int(round(d0, -1))}
+
+
+def enrichir_lieux(cinemas):
+    """Position, métro et bus les plus proches de chaque cinéma. Résultat mis en cache dans lieux.json."""
+    lieux = {}
+    if os.path.exists(LIEUX_FICHIER):
+        try:
+            with open(LIEUX_FICHIER, encoding="utf-8") as f:
+                lieux = json.load(f)
+        except ValueError:
+            lieux = {}
+    for id_salle, c in cinemas.items():
+        adr = c.get("adresse") or ""
+        l = lieux.get(id_salle) or {}
+        if l.get("source") != adr:
+            l = {}
+        if "lat" not in l and adr:
+            g = geocoder(adr)
+            if g:
+                l.update({"lat": g[0], "lon": g[1], "adresse": g[2] or adr})
+            time.sleep(0.2)
+        if "lat" in l and not l.get("transports"):
+            rows = arrets_autour(l["lat"], l["lon"])
+            l["metro"], l["bus"] = meilleur(rows, {"metro"}), meilleur(rows, {"bus"})
+            l["transports"] = bool(l["metro"] or l["bus"])
+        l["source"] = adr
+        lieux[id_salle] = l
+    with open(LIEUX_FICHIER, "w", encoding="utf-8") as f:
+        json.dump(lieux, f, ensure_ascii=False)
+    return lieux
 
 
 def lire_choix():
@@ -174,11 +321,24 @@ def main():
     toutes.sort(key=lambda x: (x["date"], x["heure"], x["film"]))
     films = {x["film"] for x in toutes}
     affiches = {t: u for t, u in AFFICHES.items() if t in films}
+    durees = {t: d for t, d in DUREES.items() if t in films}
+    try:
+        lieux = enrichir_lieux(cinemas)
+    except Exception as e:  # ne jamais bloquer les séances à cause des lieux
+        print(f"Lieux : erreur ({e})")
+        lieux = {}
+    if not os.path.exists(LIEUX_FICHIER):
+        with open(LIEUX_FICHIER, "w", encoding="utf-8") as f:
+            f.write("{}")
+    print(f"Lieux : {sum('lat' in l for l in lieux.values())} cinémas localisés, "
+          f"{sum(bool(l.get('metro')) for l in lieux.values())} avec métro, "
+          f"{sum(bool(l.get('bus')) for l in lieux.values())} avec bus")
     with open("data.json", "w", encoding="utf-8") as f:
         json.dump({"maj": datetime.now(tz).isoformat(timespec="minutes"), "jours": jours,
                    "cinemas": cinemas, "seances": toutes,
-                   "affiches": affiches}, f, ensure_ascii=False)
-    print(f"OK : {len(cinemas)} cinémas, {len(toutes)} séances, {len(affiches)} affiches")
+                   "affiches": affiches, "durees": durees}, f, ensure_ascii=False)
+    print(f"OK : {len(cinemas)} cinémas, {len(toutes)} séances, "
+          f"{len(affiches)} affiches, {len(durees)} durées")
 
 
 if __name__ == "__main__":
