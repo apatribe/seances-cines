@@ -29,6 +29,7 @@ IDFM = "https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/
 LIEUX_FICHIER = "lieux.json"
 RAYON = 600           # mètres autour du cinéma pour chercher métro et bus
 _exemple_affiche = [False]
+_diag = [False]
 
 
 def get(url):
@@ -83,6 +84,11 @@ def seances_salle(id_salle, jour):
             print(f"  Réponse inattendue (pas du JSON) pour {id_salle} : {txt[:150]!r}")
             break
         resultats = data.get("results") or []
+        if not _diag[0]:
+            _diag[0] = True
+            print("  Diagnostic Allociné : clés =", list(data.keys()),
+                  "| theater =", json.dumps(data.get("theater"), ensure_ascii=False)[:300],
+                  "| clés du 1er résultat =", list(resultats[0].keys()) if resultats else None)
         if not infos:
             t = data.get("theater") or (resultats[0].get("theater") if resultats else None)
             if isinstance(t, dict):
@@ -222,13 +228,7 @@ def meilleur(rows, modes):
 
 def enrichir_lieux(cinemas):
     """Position, métro et bus les plus proches de chaque cinéma. Résultat mis en cache dans lieux.json."""
-    lieux = {}
-    if os.path.exists(LIEUX_FICHIER):
-        try:
-            with open(LIEUX_FICHIER, encoding="utf-8") as f:
-                lieux = json.load(f)
-        except ValueError:
-            lieux = {}
+    lieux = charger_lieux()
     for id_salle, c in cinemas.items():
         adr = c.get("adresse") or ""
         l = lieux.get(id_salle) or {}
@@ -248,6 +248,32 @@ def enrichir_lieux(cinemas):
     with open(LIEUX_FICHIER, "w", encoding="utf-8") as f:
         json.dump(lieux, f, ensure_ascii=False)
     return lieux
+
+
+def adresse_depuis_page(id_salle):
+    """Plan B : lit l'adresse sur la page Allociné du cinéma (données structurées, sinon texte)."""
+    txt = get(f"{BASE}/seance/salle_gen_csalle={id_salle}.html")
+    time.sleep(PAUSE)
+    if not txt:
+        return None
+    m = re.search(r'"streetAddress"\s*:\s*"([^"]+)"[^}]*?"postalCode"\s*:\s*"(\d{5})"', txt)
+    if m:
+        return htmllib.unescape(f"{m.group(1)} {m.group(2)}")
+    texte = htmllib.unescape(re.sub(r"<[^>]+>", " ", txt))
+    m = re.search(r"(\d{1,3}(?:\s?(?:bis|ter))?,?\s+(?:[\wÀ-ÿ'’.,\-]+\s+){1,8}?)(750\d{2})\s+Paris", texte)
+    if m:
+        return re.sub(r"\s+", " ", f"{m.group(1)} {m.group(2)}").strip(" ,")
+    return None
+
+
+def charger_lieux():
+    if os.path.exists(LIEUX_FICHIER):
+        try:
+            with open(LIEUX_FICHIER, encoding="utf-8") as f:
+                return json.load(f)
+        except ValueError:
+            pass
+    return {}
 
 
 def lire_choix():
@@ -295,8 +321,18 @@ def main():
         sys.exit(1)
 
     cinemas, toutes = {}, []
+    deja = charger_lieux()
     for id_salle, nom_liste in salles.items():
         infos, s = seances_salle(id_salle, jours[0])
+        if not infos.get("adresse"):
+            memo = deja.get(id_salle) or {}
+            adr = memo.get("source") if "lat" in memo else None
+            adr = adr or adresse_depuis_page(id_salle)
+            if adr:
+                cpm = re.search(r"\b\d{5}\b", adr)
+                infos = {**infos, "adresse": adr, "cp": infos.get("cp") or (cpm.group() if cpm else "")}
+            else:
+                print(f"  Adresse introuvable pour {nom_liste or id_salle}")
         cp = infos.get("cp", "")
         if filtrer_paris and cp and not cp.startswith("75"):
             continue  # hors Paris intra-muros
