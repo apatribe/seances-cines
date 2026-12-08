@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Choisir un fond de carte</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; background: #0d0b0c; color: #f3eee6; font: 16px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { padding: calc(env(safe-area-inset-top, 0px) + 10px) 12px 10px; border-bottom: 1px solid #2f2a2c; }
+  h1 { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: #a89f95; }
+  .choix { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+  .choix::-webkit-scrollbar { display: none; }
+  .choix button { flex: none; min-height: 44px; padding: 0 16px; border-radius: 999px; border: 1px solid #2f2a2c; background: #171415; color: #f3eee6; font: inherit; font-size: 14px; }
+  .choix button[aria-pressed="true"] { background: #f2b84b; border-color: #f2b84b; color: #1a1305; font-weight: 700; }
+  #carte { flex: 1; min-height: 0; }
+  #carte.sombre-css .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.9); }
+  #msg { margin: 0; padding: 8px 12px; font-size: 13px; color: #a89f95; text-align: center; }
+  :focus-visible { outline: 2px solid #f2b84b; outline-offset: 2px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Touche un style pour comparer</h1>
+  <div class="choix" id="choix" role="group" aria-label="Style de carte"></div>
+</header>
+<div id="carte" role="region" aria-label="Carte d'essai"></div>
+<p id="msg"></p>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script>
+const CARTO = "https://{s}.basemaps.cartocdn.com/";
+const ESRI = "https://server.arcgisonline.com/ArcGIS/rest/services/";
+const STYLES = [
+  { nom: "1 · Actuel (sombre)", url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", attr: "© OpenStreetMap", max: 19, filtre: true },
+  { nom: "2 · OSM classique", url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", attr: "© OpenStreetMap", max: 19 },
+  { nom: "3 · Clair sobre", url: CARTO + "light_all/{z}/{x}/{y}{r}.png", attr: "© OpenStreetMap © CARTO", max: 20, sub: "abcd" },
+  { nom: "4 · Clair doux", url: CARTO + "rastertiles/voyager/{z}/{x}/{y}{r}.png", attr: "© OpenStreetMap © CARTO", max: 20, sub: "abcd" },
+  { nom: "5 · Sombre", url: CARTO + "dark_all/{z}/{x}/{y}{r}.png", attr: "© OpenStreetMap © CARTO", max: 20, sub: "abcd" },
+  { nom: "6 · Gris sombre", url: ESRI + "Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+    url2: ESRI + "Canvas/World_Dark_Gray_Reference/MapServer/tile/{z}/{y}/{x}", attr: "Tiles © Esri", max: 16 },
+  { nom: "7 · Plan IGN", url: "https://data.geopf.fr/wmts?REQUEST=GetTile&SERVICE=WMTS&VERSION=1.0.0&STYLE=normal&TILEMATRIXSET=PM&FORMAT=image/png&LAYER=GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}",
+    attr: "© IGN", max: 18 },
+  { nom: "8 · Satellite", url: ESRI + "World_Imagery/MapServer/tile/{z}/{y}/{x}", attr: "Tiles © Esri", max: 19 }
+];
+
+const carte = L.map("carte").setView([48.8566, 2.3522], 12);
+let couches = [];
+
+function appliquer(i) {
+  couches.forEach(c => carte.removeLayer(c)); couches = [];
+  const st = STYLES[i];
+  const opts = { maxZoom: 19, maxNativeZoom: st.max, attribution: st.attr, subdomains: st.sub || "abc" };
+  couches.push(L.tileLayer(st.url, opts).addTo(carte));
+  if (st.url2) couches.push(L.tileLayer(st.url2, opts).addTo(carte));
+  document.getElementById("carte").classList.toggle("sombre-css", !!st.filtre);
+  document.querySelectorAll("#choix button").forEach((b, k) => b.setAttribute("aria-pressed", k === i));
+}
+
+STYLES.forEach((st, i) => {
+  const b = document.createElement("button");
+  b.textContent = st.nom; b.onclick = () => appliquer(i);
+  document.getElementById("choix").appendChild(b);
+});
+appliquer(0);
+
+// Tes cinémas, pour juger la lisibilité des points sur chaque fond (si lieux.json existe)
+fetch("lieux.json").then(r => r.ok ? r.json() : {}).catch(() => ({})).then(l => {
+  const pts = [];
+  Object.values(l).forEach(x => {
+    if (x && x.lat != null) {
+      L.circleMarker([x.lat, x.lon], { radius: 9, weight: 2, color: "#0d0b0c", fillColor: "#f2b84b", fillOpacity: 1 }).addTo(carte);
+      pts.push([x.lat, x.lon]);
+    }
+  });
+  if (pts.length) carte.fitBounds(pts, { padding: [30, 30] });
+  else document.getElementById("msg").textContent = "Pas de cinémas à afficher (lieux.json vide) : seul le fond de carte est visible.";
+});
+</script>
+</body>
+</html>
