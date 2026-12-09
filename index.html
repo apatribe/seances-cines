@@ -317,7 +317,7 @@ const s = n => n > 1 ? "s" : "";
 function texteTransport(t, metro) {
   if (!t) return "Non disponible";
   const l = t.lignes && t.lignes.length ? (metro ? "ligne" + s(t.lignes.length) + " " : "bus ") + t.lignes.join(", ") : "";
-  return [t.nom, l, t.m ? "à ~" + t.m + " m" : ""].filter(Boolean).join(" · ");
+  return [t.nom, l, t.m ? "à" + t.m + " m" : ""].filter(Boolean).join(" · ");
 }
 
 // Adresse, métro et bus les plus proches d'un cinéma.
