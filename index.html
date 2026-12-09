@@ -324,7 +324,7 @@ function texteTransport(t, metro) {
 function infosLieu(id) {
   const info = DATA.cinemas[id] || {}, lieu = LIEUX[id] || {};
   const c = el("div", "contenu");
-  [["Adresse", lieu.adresse || info.adresse || "Non disponible"],
+  [["Adresse", (lieu.adresse || info.adresse || "").replace(/[,\s]*\b\d{5}\b.*$/, "").trim() || "Non disponible"],
    ["Métro", texteTransport(lieu.metro, true)],
    ["Bus", texteTransport(lieu.bus, false)]].forEach(([k, v]) => {
     const r = el("div", "info"); r.append(el("b", null, k), el("span", null, v)); c.appendChild(r);
