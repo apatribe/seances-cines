@@ -213,12 +213,124 @@ function construireParCinema(seances, o) {
   return res;
 }
 // </pure>
+// Sélection éditoriale initiale. N'apparaissent que les films
+// ayant au moins une séance parmi les 4 jours affichés.
+const FILMS_A_VOIR = [
+  { titre: "La Haine", raison: "Un film majeur du cinéma français des années 1990." },
+  { titre: "Docteur Folamour", raison: "La satire de la guerre froide devenue un classique de Kubrick." },
+  { titre: "Nosferatu le vampire", raison: "Un film fondateur de l'expressionnisme allemand." },
+  { titre: "The Thing", raison: "Un classique du film d'horreur et de la paranoïa." },
+  { titre: "Les Tontons flingueurs", raison: "Une comédie française culte, portée par ses dialogues." },
+  { titre: "Rocky", raison: "Un grand récit populaire devenu une référence du film de boxe." }
+];
 
+function construireAvoir(seances, o) {
+  const debut = new Date(aujourdhui() + "T12:00:00");
+  const dates = new Set(
+    Array.from({ length: 4 }, (_, i) => {
+      const d = new Date(debut);
+      d.setDate(d.getDate() + i);
+      return d.toLocaleDateString("sv-SE");
+    })
+  );
+
+  const selection = [];
+
+  for (const choix of FILMS_A_VOIR) {
+    const filmTrouve = seances.filter(s =>
+      dates.has(s.date) &&
+      norm(s.film) === norm(choix.titre) &&
+      !o.masques.has(s.cinema)
+    );
+
+    if (!filmTrouve.length) continue;
+
+    const seancesParJour = new Map();
+
+    for (const s of filmTrouve) {
+      const passee = s.date === aujourdhui() && s.heure < maintenant();
+      if (passee) continue;
+
+      const cle = s.date + "|" + s.heure + "|" + s.version;
+      let c = seancesParJour.get(cle);
+
+      if (!c) {
+        c = { ...s, cle, cinemas: [] };
+        seancesParJour.set(cle, c);
+      }
+      if (!c.cinemas.includes(s.cinema)) c.cinemas.push(s.cinema);
+    }
+
+    const liste = [...seancesParJour.values()]
+      .sort((a, b) => a.date.localeCompare(b.date) || a.heure.localeCompare(b.heure));
+
+    if (liste.length) {
+      selection.push({ ...choix, liste });
+    }
+  }
+
+  return selection;
+}
+
+function carteAvoir(f) {
+  const d = document.createElement("details");
+  d.className = "film";
+
+  const sm = el("summary");
+  const tx = el("span", "tx");
+  tx.appendChild(el("span", "nom-film", f.titre));
+  tx.appendChild(el("span", "meta", f.raison));
+  sm.append(affiche(f.titre), tx);
+  d.appendChild(sm);
+
+  const corps = el("div", "corps");
+  const groupes = new Map();
+
+  f.liste.forEach(x => {
+    if (!groupes.has(x.date)) groupes.set(x.date, []);
+    groupes.get(x.date).push(x);
+  });
+
+  for (const [date, seances] of groupes) {
+    const titreJour = date === aujourdhui()
+      ? "Aujourd’hui"
+      : new Date(date + "T12:00:00").toLocaleDateString("fr-FR", {
+          weekday: "long", day: "numeric", month: "long"
+        });
+
+    corps.appendChild(el("p", "meta", titreJour));
+
+    const chips = el("div", "chips");
+    seances.forEach(x => {
+      const b = el("button", "chip", x.heure);
+      b.type = "button";
+      b.title = "Voir les cinémas";
+      if (x.version === "VO") b.appendChild(el("small", null, "VO"));
+
+      b.onclick = () => {
+        const ancien = corps.querySelector(".rv");
+        if (ancien) ancien.remove();
+
+        const rv = el("div", "rv");
+        x.cinemas.forEach(id =>
+          rv.appendChild(blocLieu(id, (DATA.cinemas[id] || {}).nom || id))
+        );
+        corps.appendChild(rv);
+      };
+
+      chips.appendChild(b);
+    });
+    corps.appendChild(chips);
+  }
+
+  d.appendChild(corps);
+  return d;
+}
 // Un thème (couleur des horaires, couleur du badge VO) par jour de la semaine, du dimanche au samedi.
 const THEMES = [["#f2b84b", "#7cc4ff"], ["#ff7a6b", "#8fe3c0"], ["#4fd1b0", "#ffb26b"], ["#b79cff", "#ffe27a"],
                 ["#ff8fc2", "#7be0ff"], ["#9be564", "#ff9e7a"], ["#5db2ff", "#ffd24d"]];
 const LEAFLET = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4";
-const ONGLETS = ["film", "cinema", "carte"];
+const ONGLETS = ["film", "cinema", "voir", "carte"];
 
 const $ = s => document.querySelector(s);
 const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
