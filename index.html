@@ -534,17 +534,43 @@ function afficher() {
   const q = norm($("#recherche").value.trim());
   const o = { jour, auj, q, h: maintenant(), masques, tri, aVenir: auj && $("#futures").checked, cinemas: DATA.cinemas };
   ctx = { auj };
-  const parCinema = onglet === "cinema";
-  const groupes = parCinema ? construireParCinema(DATA.seances, o) : construireGroupes(DATA.seances, o);
-  if (q && groupes.length <= 3) groupes.forEach(g => ouverts.add(parCinema ? "c:" + g.id : g.titre));
-  const zone = $("#liste"); zone.innerHTML = "";
-  if (!groupes.length) { zone.appendChild(el("p", "vide", "Aucune séance avec ces filtres.")); return; }
-  groupes.slice(0, visibles).forEach(g => zone.appendChild(parCinema ? carteCinema(g) : carteFilm(g)));
-  if (groupes.length > visibles) {
-    const b = el("button", "plus", "Afficher plus (" + (groupes.length - visibles) + (parCinema ? " cinémas)" : " films)"));
-    b.onclick = () => { visibles += NB_PAGE; afficher(); };
-    zone.appendChild(b);
-  }
+const parCinema = onglet === "cinema";
+const aVoir = onglet === "voir";
+
+let groupes;
+if (aVoir) {
+  groupes = construireAvoir(DATA.seances, o)
+    .filter(f => !q || norm(f.titre).includes(q));
+} else {
+  groupes = parCinema
+    ? construireParCinema(DATA.seances, o)
+    : construireGroupes(DATA.seances, o);
+}
+
+if (q && groupes.length <= 3) {
+  groupes.forEach(g => ouverts.add(parCinema ? "c:" + g.id : g.titre));
+}
+
+const zone = $("#liste");
+zone.innerHTML = "";
+
+if (!groupes.length) {
+  zone.appendChild(el("p", "vide", aVoir
+    ? "Aucun film de la sélection n’a de séance dans les quatre prochains jours."
+    : "Aucune séance avec ces filtres."));
+  return;
+}
+
+groupes.slice(0, visibles).forEach(g => {
+  zone.appendChild(aVoir ? carteAvoir(g) : parCinema ? carteCinema(g) : carteFilm(g));
+});
+
+if (groupes.length > visibles) {
+  const type = parCinema ? " cinémas)" : " films)";
+  const b = el("button", "plus", "Afficher plus (" + (groupes.length - visibles) + type);
+  b.onclick = () => { visibles += NB_PAGE; afficher(); };
+  zone.appendChild(b);
+}
 }
 
 /* ---------- onglet Carte ---------- */
