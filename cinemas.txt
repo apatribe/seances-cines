@@ -12,14 +12,14 @@ W7509 UGC Paris 19
 C0050 MK2 Beaubourg
 C0092 MK2 St.Michel
 C0097 MK2 St.Germain
-C0097 MK2 Parnasse
+C0099 MK2 Parnasse
 C0140 MK2 Beaumarchais
 C0040 MK2 St.Antoine
 C0144 MK2 Nation
 C2954 MK2 Bibliothèque
 C1621 MK2 Loire
 C0003 MK2 Seine
-C0003 Mk2 Gambetta
+C0192 Mk2 Gambetta
 C0065 Rex
 C0013 Luminor
 C0076 Panthéon
@@ -46,12 +46,12 @@ C6336 Publicis
 C0012 5 Caumartin
 C0089 Max Linder
 C0134 L'Archipel
-C0134 Le Brady
+C0023 Le Brady
 W7510 Le Louxor
 C0139 Majestic Bastille
 C0147 Escurial
 C0005 L'Entrepôt
-C0005 7 Parnassiens
+C0025 7 Parnassiens
 C0153 Chaplin Denfert
 W7515 Chaplin St.Lambert
 C0120 Majestic Passy
