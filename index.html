@@ -24,7 +24,7 @@
 
   header { position: sticky; top: 0; z-index: 1000; background: var(--fond); padding: calc(env(safe-area-inset-top, 0px) + 6px) 16px 10px; border-bottom: 1px solid var(--trait); }
   .onglets { display: grid; grid-template-columns: repeat(4, 1fr); margin: 0 -16px 8px; border-bottom: 1px solid var(--trait); }
-  .onglets button { min-height: 48px; background: none; border: 0; border-bottom: 3px solid transparent; margin-bottom: -1px; color: var(--doux); font-weight: 600; }
+  .onglets button { min-height: 48px; padding: 0 2px; background: none; border: 0; border-bottom: 3px solid transparent; margin-bottom: -1px; color: var(--doux); font-weight: 600; font-size: 15px; }
   .onglets button[aria-selected="true"] { color: var(--texte); border-bottom-color: var(--a); }
   .jours { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; padding-bottom: 10px; }
   .jours::-webkit-scrollbar { display: none; }
@@ -93,6 +93,10 @@
   .rangee .chips { margin-top: 8px; }
   .rangee .chip { min-height: 38px; font-size: 17px; padding: 0 12px; }
 
+  .jour-ligne { padding: 12px 0 2px; border-top: 1px solid var(--trait); }
+  .jour-ligne:first-of-type { border-top: 0; }
+  .jour-ligne h3 { margin: 0 0 8px; font-size: 15px; font-weight: 600; color: var(--doux); text-transform: capitalize; }
+  .jour-ligne .rv { margin-bottom: 8px; }
   #carte { height: 60vh; background: var(--carte); }
   #carte-msg { margin: 0; padding: 12px 16px; color: var(--doux); text-align: center; }
   #carte .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(.95) contrast(.9); }
@@ -110,11 +114,11 @@
 <body>
 <header>
   <div class="onglets" role="tablist" aria-label="Affichage">
-  <button role="tab" id="t-film" data-onglet="film" aria-controls="liste">Films</button>
-  <button role="tab" id="t-cinema" data-onglet="cinema" aria-controls="liste">Cinémas</button>
-  <button role="tab" id="t-voir" data-onglet="voir" aria-controls="liste">À voir</button>
-  <button role="tab" id="t-carte" data-onglet="carte" aria-controls="panneau-carte">Carte</button>
-</div>
+    <button role="tab" id="t-film" data-onglet="film" aria-controls="liste">Film</button>
+    <button role="tab" id="t-cinema" data-onglet="cinema" aria-controls="liste">Cinéma</button>
+    <button role="tab" id="t-suggestions" data-onglet="suggestions" aria-controls="liste">Suggestions</button>
+    <button role="tab" id="t-carte" data-onglet="carte" aria-controls="panneau-carte">Carte</button>
+  </div>
   <div id="controles">
     <div class="jours" id="jours" role="group" aria-label="Choisir le jour"></div>
     <div class="barre">
@@ -212,233 +216,39 @@ function construireParCinema(seances, o) {
   else res.sort((a, b) => a.terminee - b.terminee || a.prochaine.localeCompare(b.prochaine) || cmp(a.nom, b.nom));
   return res;
 }
-const FILMS_A_VOIR = [
-  { titre: "La Haine", raison: "Un film majeur du cinéma français des années 1990." },
-  { titre: "Docteur Folamour", raison: "La satire de la guerre froide devenue un classique de Kubrick." },
-  { titre: "Nosferatu le vampire", raison: "Un film fondateur de l'expressionnisme allemand." },
-  { titre: "The Thing", raison: "Un classique du film d'horreur et de la paranoïa." },
-  { titre: "Les Tontons flingueurs", raison: "Une comédie française culte, portée par ses dialogues." },
-  { titre: "Rocky", raison: "Un grand récit populaire devenu une référence du film de boxe." }
-];
 
-function construireAvoir(seances, o) {
-  const debut = new Date(aujourdhui() + "T12:00:00");
-  const dates = new Set(
-    Array.from({ length: 4 }, (_, i) => {
-      const d = new Date(debut);
-      d.setDate(d.getDate() + i);
-      return d.toLocaleDateString("sv-SE");
-    })
-  );
-
-  const selection = [];
-
-  for (const film of FILMS_A_VOIR) {
-    const correspondantes = seances.filter(s =>
-      dates.has(s.date) &&
-      norm(s.film) === norm(film.titre) &&
-      !o.masques.has(s.cinema)
-    );
-
-    const parSeance = new Map();
-
-    for (const s of correspondantes) {
-      if (s.date === aujourdhui() && s.heure < maintenant()) continue;
-
-      const cle = s.date + "|" + s.heure + "|" + s.version;
-      let entree = parSeance.get(cle);
-
-      if (!entree) {
-        entree = { ...s, cle, cinemas: [] };
-        parSeance.set(cle, entree);
-      }
-      if (!entree.cinemas.includes(s.cinema)) entree.cinemas.push(s.cinema);
-    }
-
-    const liste = [...parSeance.values()].sort(
-      (a, b) => a.date.localeCompare(b.date) || a.heure.localeCompare(b.heure)
-    );
-
-    if (liste.length) selection.push({ ...film, liste });
+// Onglet « Suggestions » : séances à venir des films de ta liste (films.txt), tous jours confondus.
+function construireSuggestions(seances, titres, o) {
+  const voulus = new Set(titres), films = new Map();
+  for (const s of seances) {
+    if (!voulus.has(s.film) || o.masques.has(s.cinema)) continue;
+    if (s.date < o.aujourdhui || (s.date === o.aujourdhui && s.heure < o.h)) continue;
+    let f = films.get(s.film);
+    if (!f) films.set(s.film, f = { titre: s.film, jours: new Map(), total: 0, premiere: s.date + " " + s.heure });
+    let j = f.jours.get(s.date);
+    if (!j) f.jours.set(s.date, j = new Map());
+    const cle = s.heure + "|" + s.version;
+    let c = j.get(cle);
+    if (!c) j.set(cle, c = { cle, heure: s.heure, version: s.version, cinemas: [] });
+    if (!c.cinemas.includes(s.cinema)) c.cinemas.push(s.cinema);
+    f.total++;
+    if (s.date + " " + s.heure < f.premiere) f.premiere = s.date + " " + s.heure;
   }
-
-  return selection;
-}
-
-function carteAvoir(f) {
-  const d = document.createElement("details");
-  d.className = "film";
-
-  const sm = el("summary");
-  const tx = el("span", "tx");
-  tx.appendChild(el("span", "nom-film", f.titre));
-  tx.appendChild(el("span", "meta", f.raison));
-  sm.append(affiche(f.titre), tx);
-  d.appendChild(sm);
-
-  const corps = el("div", "corps");
-  const parJour = new Map();
-
-  f.liste.forEach(x => {
-    if (!parJour.has(x.date)) parJour.set(x.date, []);
-    parJour.get(x.date).push(x);
-  });
-
-  for (const [date, seances] of parJour) {
-    const libelle = date === aujourdhui()
-      ? "Aujourd’hui"
-      : new Date(date + "T12:00:00").toLocaleDateString("fr-FR", {
-          weekday: "long", day: "numeric", month: "long"
-        });
-
-    corps.appendChild(el("p", "meta", libelle));
-    const chips = el("div", "chips");
-
-    seances.forEach(x => {
-      const b = el("button", "chip", x.heure);
-      b.type = "button";
-      b.title = "Voir les cinémas";
-      if (x.version === "VO") b.appendChild(el("small", null, "VO"));
-
-      b.onclick = () => {
-        const ancien = corps.querySelector(".rv");
-        if (ancien) ancien.remove();
-
-        const rv = el("div", "rv");
-        x.cinemas.forEach(id =>
-          rv.appendChild(blocLieu(id, (DATA.cinemas[id] || {}).nom || id))
-        );
-        corps.appendChild(rv);
-      };
-
-      chips.appendChild(b);
-    });
-
-    corps.appendChild(chips);
-  }
-
-  d.appendChild(corps);
-  return d;
+  const res = [...films.values()].map(f => ({
+    titre: f.titre, total: f.total, premiere: f.premiere,
+    jours: [...f.jours.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, m]) => ({
+      date, chips: [...m.values()].sort((a, b) => a.heure.localeCompare(b.heure) || a.version.localeCompare(b.version)) }))
+  }));
+  res.sort((a, b) => a.premiere.localeCompare(b.premiere) || cmp(a.titre, b.titre));
+  return res;
 }
 // </pure>
-// Sélection éditoriale initiale. N'apparaissent que les films
-// ayant au moins une séance parmi les 4 jours affichés.
-const FILMS_A_VOIR = [
-  { titre: "La Haine", raison: "Un film majeur du cinéma français des années 1990." },
-  { titre: "Docteur Folamour", raison: "La satire de la guerre froide devenue un classique de Kubrick." },
-  { titre: "Nosferatu le vampire", raison: "Un film fondateur de l'expressionnisme allemand." },
-  { titre: "The Thing", raison: "Un classique du film d'horreur et de la paranoïa." },
-  { titre: "Les Tontons flingueurs", raison: "Une comédie française culte, portée par ses dialogues." },
-  { titre: "Rocky", raison: "Un grand récit populaire devenu une référence du film de boxe." }
-];
 
-function construireAvoir(seances, o) {
-  const debut = new Date(aujourdhui() + "T12:00:00");
-  const dates = new Set(
-    Array.from({ length: 4 }, (_, i) => {
-      const d = new Date(debut);
-      d.setDate(d.getDate() + i);
-      return d.toLocaleDateString("sv-SE");
-    })
-  );
-
-  const selection = [];
-
-  for (const choix of FILMS_A_VOIR) {
-    const filmTrouve = seances.filter(s =>
-      dates.has(s.date) &&
-      norm(s.film) === norm(choix.titre) &&
-      !o.masques.has(s.cinema)
-    );
-
-    if (!filmTrouve.length) continue;
-
-    const seancesParJour = new Map();
-
-    for (const s of filmTrouve) {
-      const passee = s.date === aujourdhui() && s.heure < maintenant();
-      if (passee) continue;
-
-      const cle = s.date + "|" + s.heure + "|" + s.version;
-      let c = seancesParJour.get(cle);
-
-      if (!c) {
-        c = { ...s, cle, cinemas: [] };
-        seancesParJour.set(cle, c);
-      }
-      if (!c.cinemas.includes(s.cinema)) c.cinemas.push(s.cinema);
-    }
-
-    const liste = [...seancesParJour.values()]
-      .sort((a, b) => a.date.localeCompare(b.date) || a.heure.localeCompare(b.heure));
-
-    if (liste.length) {
-      selection.push({ ...choix, liste });
-    }
-  }
-
-  return selection;
-}
-
-function carteAvoir(f) {
-  const d = document.createElement("details");
-  d.className = "film";
-
-  const sm = el("summary");
-  const tx = el("span", "tx");
-  tx.appendChild(el("span", "nom-film", f.titre));
-  tx.appendChild(el("span", "meta", f.raison));
-  sm.append(affiche(f.titre), tx);
-  d.appendChild(sm);
-
-  const corps = el("div", "corps");
-  const groupes = new Map();
-
-  f.liste.forEach(x => {
-    if (!groupes.has(x.date)) groupes.set(x.date, []);
-    groupes.get(x.date).push(x);
-  });
-
-  for (const [date, seances] of groupes) {
-    const titreJour = date === aujourdhui()
-      ? "Aujourd’hui"
-      : new Date(date + "T12:00:00").toLocaleDateString("fr-FR", {
-          weekday: "long", day: "numeric", month: "long"
-        });
-
-    corps.appendChild(el("p", "meta", titreJour));
-
-    const chips = el("div", "chips");
-    seances.forEach(x => {
-      const b = el("button", "chip", x.heure);
-      b.type = "button";
-      b.title = "Voir les cinémas";
-      if (x.version === "VO") b.appendChild(el("small", null, "VO"));
-
-      b.onclick = () => {
-        const ancien = corps.querySelector(".rv");
-        if (ancien) ancien.remove();
-
-        const rv = el("div", "rv");
-        x.cinemas.forEach(id =>
-          rv.appendChild(blocLieu(id, (DATA.cinemas[id] || {}).nom || id))
-        );
-        corps.appendChild(rv);
-      };
-
-      chips.appendChild(b);
-    });
-    corps.appendChild(chips);
-  }
-
-  d.appendChild(corps);
-  return d;
-}
 // Un thème (couleur des horaires, couleur du badge VO) par jour de la semaine, du dimanche au samedi.
 const THEMES = [["#f2b84b", "#7cc4ff"], ["#ff7a6b", "#8fe3c0"], ["#4fd1b0", "#ffb26b"], ["#b79cff", "#ffe27a"],
                 ["#ff8fc2", "#7be0ff"], ["#9be564", "#ff9e7a"], ["#5db2ff", "#ffd24d"]];
 const LEAFLET = "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4";
-const ONGLETS = ["film", "cinema", "voir", "carte"];
+const ONGLETS = ["film", "cinema", "suggestions", "carte"];
 
 const $ = s => document.querySelector(s);
 const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
@@ -481,7 +291,8 @@ function choisirOnglet(nom, majHash = true, focus = false) {
     if (actif && focus) b.focus();
   });
   const carteVisible = nom === "carte";
-  $("#controles").hidden = carteVisible; $("#liste").hidden = carteVisible; $("#panneau-carte").hidden = !carteVisible;
+  $("#controles").hidden = carteVisible || nom === "suggestions";
+  $("#liste").hidden = carteVisible; $("#panneau-carte").hidden = !carteVisible;
   $("#liste").setAttribute("aria-labelledby", "t-" + (carteVisible ? "film" : nom));
   $("#recherche").placeholder = nom === "cinema" ? "Film ou cinéma" : "Rechercher un film";
   if (majHash) history.replaceState(null, "", "#" + nom);
@@ -538,7 +349,7 @@ const s = n => n > 1 ? "s" : "";
 function texteTransport(t, metro) {
   if (!t) return "Non disponible";
   const l = t.lignes && t.lignes.length ? (metro ? "ligne" + s(t.lignes.length) + " " : "bus ") + t.lignes.join(", ") : "";
-  return [t.nom, l, t.m ? " " + t.m + " m" : ""].filter(Boolean).join(" · ");
+  return [t.nom, l, t.m ? "~" + t.m + " m" : ""].filter(Boolean).join(" · ");
 }
 
 // Adresse, métro et bus les plus proches d'un cinéma.
@@ -634,51 +445,87 @@ function carteCinema(c) {
   return d;
 }
 
+/* ---------- onglet Suggestions ---------- */
+function libelleJour(date) {
+  return date === aujourdhui() ? "Aujourd'hui" : new Date(date + "T12:00:00").toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short" });
+}
+
+function carteSuggestion(f) {
+  const cle = "s:" + f.titre, d = el("details", "film");
+  d.open = ouverts.has(cle);
+  d.addEventListener("toggle", () => { d.open ? ouverts.add(cle) : ouverts.delete(cle); });
+  const sm = el("summary"), tx = el("span", "tx"), [date1, heure1] = f.premiere.split(" ");
+  tx.appendChild(el("span", "nom-film", f.titre));
+  const l1 = el("span", "meta");
+  l1.append("Prochaine séance : " + libelleJour(date1) + " ");
+  l1.appendChild(el("b", null, heure1));
+  tx.append(l1, el("span", "meta", f.total + " séance" + s(f.total) + (duree(f.titre) ? " · " + duree(f.titre) : "")));
+  sm.append(affiche(f.titre), tx);
+  d.appendChild(sm);
+
+  const corps = el("div", "corps");
+  f.jours.forEach(j => {
+    const ligne = el("div", "jour-ligne"), chips = el("div", "chips"), k = cle + "|" + j.date;
+    ligne.appendChild(el("h3", null, libelleJour(j.date)));
+    const choisie = j.chips.find(c => c.cle === choix.get(k));
+    j.chips.forEach(c => {
+      const b = el("button", "chip", c.heure);
+      b.type = "button"; b.dataset.cle = c.cle; b.dataset.date = j.date;
+      b.setAttribute("aria-pressed", c === choisie);
+      if (c.version === "VO") b.appendChild(el("small", null, "VO"));
+      b.onclick = () => {
+        c === choisie ? choix.delete(k) : choix.set(k, c.cle);
+        const n = carteSuggestion(f); d.replaceWith(n);
+        const nb = [...n.querySelectorAll(".chip")].find(x => x.dataset.cle === c.cle && x.dataset.date === j.date);
+        if (nb) nb.focus();
+      };
+      chips.appendChild(b);
+    });
+    ligne.appendChild(chips);
+    if (choisie) {
+      const rv = el("div", "rv");
+      choisie.cinemas.forEach(id => rv.appendChild(blocLieu(id, (DATA.cinemas[id] || {}).nom || id)));
+      ligne.appendChild(rv);
+    }
+    corps.appendChild(ligne);
+  });
+  d.appendChild(corps);
+  return d;
+}
+
+function afficherSuggestions() {
+  const zone = $("#liste"); zone.innerHTML = "";
+  if (!DATA.suivis) { zone.appendChild(el("p", "vide", "Suggestions pas encore disponibles : relance la mise à jour des séances.")); return; }
+  const absents = DATA.absents || [];
+  const liste = construireSuggestions(DATA.seances, DATA.suivis, { masques, aujourdhui: aujourdhui(), h: maintenant() });
+  if (!liste.length) {
+    zone.appendChild(el("p", "vide", DATA.suivis.length || absents.length
+      ? "Aucun film de ta liste n'est à l'affiche dans tes cinémas cette semaine."
+      : "Ta liste est vide : ajoute des films dans le fichier films.txt de ton dépôt."));
+  } else liste.forEach(f => zone.appendChild(carteSuggestion(f)));
+  if (absents.length) zone.appendChild(el("p", "aide", "Pas à l'affiche cette semaine : " + absents.join(", ") + "."));
+}
+
 /* ---------- affichage des listes ---------- */
 function afficher() {
   if (!DATA) return;
   if (onglet === "carte") { afficherCarte(); return; }
+  if (onglet === "suggestions") { afficherSuggestions(); return; }
   const auj = jour === aujourdhui();
   const q = norm($("#recherche").value.trim());
   const o = { jour, auj, q, h: maintenant(), masques, tri, aVenir: auj && $("#futures").checked, cinemas: DATA.cinemas };
   ctx = { auj };
-const parCinema = onglet === "cinema";
-const aVoir = onglet === "voir";
-
-let groupes;
-if (aVoir) {
-  groupes = construireAvoir(DATA.seances, o)
-    .filter(f => !q || norm(f.titre).includes(q));
-} else {
-  groupes = parCinema
-    ? construireParCinema(DATA.seances, o)
-    : construireGroupes(DATA.seances, o);
-}
-
-if (q && groupes.length <= 3) {
-  groupes.forEach(g => ouverts.add(parCinema ? "c:" + g.id : g.titre));
-}
-
-const zone = $("#liste");
-zone.innerHTML = "";
-
-if (!groupes.length) {
-  zone.appendChild(el("p", "vide", aVoir
-    ? "Aucun film de la sélection n’a de séance dans les quatre prochains jours."
-    : "Aucune séance avec ces filtres."));
-  return;
-}
-
-groupes.slice(0, visibles).forEach(g => {
-  zone.appendChild(aVoir ? carteAvoir(g) : parCinema ? carteCinema(g) : carteFilm(g));
-});
-
-if (groupes.length > visibles) {
-  const type = parCinema ? " cinémas)" : " films)";
-  const b = el("button", "plus", "Afficher plus (" + (groupes.length - visibles) + type);
-  b.onclick = () => { visibles += NB_PAGE; afficher(); };
-  zone.appendChild(b);
-}
+  const parCinema = onglet === "cinema";
+  const groupes = parCinema ? construireParCinema(DATA.seances, o) : construireGroupes(DATA.seances, o);
+  if (q && groupes.length <= 3) groupes.forEach(g => ouverts.add(parCinema ? "c:" + g.id : g.titre));
+  const zone = $("#liste"); zone.innerHTML = "";
+  if (!groupes.length) { zone.appendChild(el("p", "vide", "Aucune séance avec ces filtres.")); return; }
+  groupes.slice(0, visibles).forEach(g => zone.appendChild(parCinema ? carteCinema(g) : carteFilm(g)));
+  if (groupes.length > visibles) {
+    const b = el("button", "plus", "Afficher plus (" + (groupes.length - visibles) + (parCinema ? " cinémas)" : " films)"));
+    b.onclick = () => { visibles += NB_PAGE; afficher(); };
+    zone.appendChild(b);
+  }
 }
 
 /* ---------- onglet Carte ---------- */
