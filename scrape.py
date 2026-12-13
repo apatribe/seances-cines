@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -30,6 +31,10 @@ LIEUX_FICHIER = "lieux.json"
 RAYON = 600           # mètres autour du cinéma pour chercher métro et bus
 _exemple_affiche = [False]
 _diag = [False]
+UGC_URL = "https://www.ugc.fr/cinemas-acceptant-ui.html"
+UGC_FICHIER = "ugc_illimite.json"
+JOURS_FR = ["lun.", "mar.", "mer.", "jeu.", "ven.", "sam.", "dim."]
+MOIS_FR = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."]
 
 
 def get(url):
@@ -276,6 +281,144 @@ def charger_lieux():
     return {}
 
 
+def norm_titre(texte):
+    """Titre simplifié pour comparer : minuscules, sans accents, sans (précisions) ni ponctuation."""
+    t = unicodedata.normalize("NFKD", texte or "").encode("ascii", "ignore").decode().lower()
+    t = t.replace("&", " and ")
+    t = re.sub(r"[\(\[\{][^\)\]\}]*[\)\]\}]", " ", t)
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", t).split())
+
+
+def lire_films(chemin="films.txt"):
+    """Lit films.txt : un titre par ligne (# = commentaire)."""
+    entrees = []
+    if os.path.exists(chemin):
+        with open(chemin, encoding="utf-8-sig") as f:
+            for ligne in f:
+                ligne = ligne.split("#", 1)[0].strip()
+                if ligne:
+                    entrees.append(ligne)
+    return entrees
+
+
+def correspond(entree, film):
+    """Un titre de films.txt correspond à un film de la programmation (titre identique,
+    ou titre en 2 mots ou plus suivi d'une précision : « Le Mépris » ~ « Le Mépris restauré »)."""
+    e, f = norm_titre(entree), norm_titre(film)
+    return bool(e and f) and (f == e or (len(e.split()) >= 2 and f.startswith(e + " ")))
+
+
+def films_suivis(seances, entrees):
+    """{titre de films.txt: [séances]} pour les films de ta liste présents dans la programmation."""
+    res = {}
+    for e in entrees:
+        trouvees = [s for s in seances if correspond(e, s["film"])]
+        if trouvees:
+            res[e] = trouvees
+    return res
+
+
+def date_fr(iso):
+    d = datetime.strptime(iso, "%Y-%m-%d")
+    return f"{JOURS_FR[d.weekday()]} {d.day} {MOIS_FR[d.month - 1]}"
+
+
+def bloc_film(seances, cinemas):
+    """Texte d'alerte pour un film : une ligne par cinéma avec les jours et horaires."""
+    lignes = []
+    for titre in dict.fromkeys(s["film"] for s in seances):
+        lignes.append(f"**{titre}**")
+        par_cinema = {}
+        for s in seances:
+            if s["film"] == titre:
+                h = s["heure"] + (" VO" if s["version"] == "VO" else "")
+                par_cinema.setdefault(s["cinema"], {}).setdefault(s["date"], []).append(h)
+        for cid, jours in par_cinema.items():
+            nom = (cinemas.get(cid) or {}).get("nom", cid)
+            detail = " · ".join(f"{date_fr(j)} : {', '.join(sorted(h))}" for j, h in sorted(jours.items()))
+            lignes.append(f"- {nom} — {detail}")
+        lignes.append("")
+    return "\n".join(lignes)
+
+
+def lire_ugc(html):
+    """Cinémas listés sur la page UGC illimité : {clé: {nom, cp}}. Lit le texte de la page :
+    pour chaque ligne « code postal + ville », le nom est avant (même ligne ou 2 lignes plus haut)."""
+    t = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1>", " ", html)
+    t = re.sub(r"(?i)<br\s*/?>|</?(p|div|li|ul|a|h\d|span|section|article|strong|b)\b[^>]*>", "\n", t)
+    t = re.sub(r"<[^>]+>", " ", t)
+    lignes = [re.sub(r"\s+", " ", htmllib.unescape(x)).strip() for x in t.splitlines()]
+    lignes = [x for x in lignes if x]
+    cin = {}
+    for i, l in enumerate(lignes):
+        m = re.fullmatch(r"(?:(.*?)\s+)?(\d{5})\s+([A-Za-zÀ-ÿ'’\- ]{2,})", l)
+        if not m:
+            continue
+        prefixe, cp = m.group(1), m.group(2)
+        nom = prefixe if prefixe else (lignes[i - 2] if i >= 2 else "")
+        if not nom or re.search(r"\d{5}", nom):
+            continue
+        cin[norm_titre(nom) + "|" + cp] = {"nom": nom.strip(" ,"), "cp": cp}
+    return cin
+
+
+def surveiller_ugc(sections):
+    """Compare la liste des cinémas UGC illimité avec celle de la veille ; ajoute une alerte si elle change."""
+    html = get(UGC_URL)
+    if not html:
+        print("UGC illimité : page inaccessible, vérification ignorée")
+        return
+    actuel = lire_ugc(html)
+    print(f"UGC illimité : {len(actuel)} cinémas lus sur la page")
+    if len(actuel) < 20:
+        print("  Lecture douteuse (page changée ou bloquée) : liste non mise à jour")
+        return
+    ancien = {}
+    if os.path.exists(UGC_FICHIER):
+        try:
+            with open(UGC_FICHIER, encoding="utf-8") as f:
+                ancien = json.load(f).get("cinemas", {})
+        except ValueError:
+            ancien = {}
+    if ancien:
+        ajoutes = [v for k, v in actuel.items() if k not in ancien]
+        retires = [v for k, v in ancien.items() if k not in actuel]
+        if len(ajoutes) + len(retires) > 0.3 * len(ancien):
+            sections.append(("page UGC illimité modifiée",
+                             "### Page des cinémas UGC illimité\n\nLa page a changé de forme : je ne peux pas "
+                             f"comparer avec la veille ({len(ajoutes)} ajouts et {len(retires)} retraits apparents). "
+                             f"Vérifie la page : {UGC_URL}\n"))
+        elif ajoutes or retires:
+            txt = "### Cinémas partenaires UGC illimité : changements\n\n"
+            for titre, liste in (("Ajoutés", ajoutes), ("Retirés", retires)):
+                if liste:
+                    txt += f"**{titre}**\n" + "".join(f"- {v['nom']} ({v['cp']})\n" for v in liste) + "\n"
+            sections.append(("liste UGC illimité modifiée", txt + f"Source : {UGC_URL}\n"))
+    with open(UGC_FICHIER, "w", encoding="utf-8") as f:
+        json.dump({"maj": datetime.now().isoformat(timespec="minutes"), "cinemas": actuel}, f, ensure_ascii=False)
+
+
+def ecrire_alerte(sections):
+    """Écrit le titre et le texte de l'e-mail d'alerte (envoyé ensuite par GitHub)."""
+    titre = "Alerte cinéma : " + ", ".join(t for t, _ in sections)
+    owner = os.environ.get("GITHUB_REPOSITORY_OWNER")
+    with open("alerte_titre.txt", "w", encoding="utf-8") as f:
+        f.write(titre)
+    with open("alerte_corps.md", "w", encoding="utf-8") as f:
+        f.write((f"@{owner}\n\n" if owner else "") + "\n".join(c for _, c in sections))
+    print("Alerte préparée :", titre)
+
+
+def charger_data():
+    if os.path.exists("data.json"):
+        try:
+            with open("data.json", encoding="utf-8") as f:
+                return json.load(f)
+        except ValueError:
+            pass
+    return None
+
+
 def lire_choix():
     """Lit cinemas.txt : une ligne par cinéma, 'CODE  Nom'. Retourne {code: nom}."""
     choix = {}
@@ -307,6 +450,7 @@ def main():
     aujourdhui = datetime.now(tz).date()
     jours = [(aujourdhui + timedelta(days=i)).isoformat() for i in range(NB_JOURS)]
 
+    ancien_data = charger_data()
     disponibles = decouvrir_salles()
     ecrire_liste(disponibles)
     choisis = lire_choix()
@@ -369,12 +513,36 @@ def main():
     print(f"Lieux : {sum('lat' in l for l in lieux.values())} cinémas localisés, "
           f"{sum(bool(l.get('metro')) for l in lieux.values())} avec métro, "
           f"{sum(bool(l.get('bus')) for l in lieux.values())} avec bus")
+
+    entrees = lire_films()
+    presents = films_suivis(toutes, entrees)
+    sections = []
+    if ancien_data and presents:
+        avant = films_suivis(ancien_data.get("seances", []), entrees)
+        nouveaux = [e for e in presents if e not in avant]
+        if nouveaux:
+            texte = "### Films de ta liste de retour à l'affiche\n\n" + "\n".join(
+                bloc_film(presents[e], cinemas) for e in nouveaux)
+            sections.append((f"{len(nouveaux)} film(s) de ta liste à l'affiche", texte))
+    print(f"Ta liste : {len(entrees)} films, {len(presents)} à l'affiche cette semaine")
+    suivis = sorted({s["film"] for ss in presents.values() for s in ss})
+    absents = [e for e in entrees if e not in presents]
     with open("data.json", "w", encoding="utf-8") as f:
         json.dump({"maj": datetime.now(tz).isoformat(timespec="minutes"), "jours": jours,
                    "cinemas": cinemas, "seances": toutes,
-                   "affiches": affiches, "durees": durees}, f, ensure_ascii=False)
+                   "affiches": affiches, "durees": durees,
+                   "suivis": suivis, "absents": absents}, f, ensure_ascii=False)
     print(f"OK : {len(cinemas)} cinémas, {len(toutes)} séances, "
           f"{len(affiches)} affiches, {len(durees)} durées")
+    try:
+        surveiller_ugc(sections)
+    except Exception as e:  # une panne de cette vérification ne doit rien bloquer
+        print(f"UGC illimité : erreur ({e})")
+    if not os.path.exists(UGC_FICHIER):
+        with open(UGC_FICHIER, "w", encoding="utf-8") as f:
+            f.write("{}")
+    if sections:
+        ecrire_alerte(sections)
 
 
 if __name__ == "__main__":
