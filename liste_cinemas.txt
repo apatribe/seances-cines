@@ -1,0 +1,20 @@
+C0065  Le Grand Rex
+C0140  MK2 Bastille (côté Beaumarchais)
+C0050  MK2 Beaubourg
+C2954  MK2 Bibliothèque
+C0192  MK2 Gambetta
+C0144  MK2 Nation
+C1621  MK2 Quai de Loire
+C0003  MK2 Quai de Seine
+C0037  Pathé Alésia - Dolby Cinema
+C0116  Pathé Aquaboulevard
+W7502  Pathé Beaugrenelle - Dolby Cinema
+C0060  Pathé BNP Paribas
+C0161  Pathé Convention
+C0158  Pathé Parnasse - Premium
+C0179  Pathé Wepler
+C0026  UGC Ciné Cité Bercy
+C0159  UGC Ciné Cité Les Halles
+C0150  UGC Gobelins
+C0146  UGC Lyon Bastille
+C0103  UGC Montparnasse
