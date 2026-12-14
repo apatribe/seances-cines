@@ -23,8 +23,16 @@ jobs:
         run: |
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add data.json liste_cinemas.txt lieux.json ugc_illimite.json
+          git add data.json liste_cinemas.txt lieux.json ugc_illimite.json etat.json
           git diff --cached --quiet || git commit -m "Mise à jour des séances"
+          git push
+      - name: Publier l'état d'échec
+        if: failure()
+        run: |
+          git config user.name "github-actions"
+          git config user.email "actions@github.com"
+          git add etat.json 2>/dev/null || true
+          git diff --cached --quiet || git commit -m "Échec de la mise à jour des séances"
           git push
       - name: Envoyer les alertes par e-mail
         env:
