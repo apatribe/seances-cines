@@ -113,6 +113,8 @@
   #alerte-maj.visible { display: block; }
   #alerte-maj.rouge { background: #3a1215; border: 1px solid #7a2c33; color: #f3c1c6; }
   #alerte-maj.orange { background: #3a2d12; border: 1px solid #7a5c2c; color: #f3dcc1; }
+  #sel-rayon { min-height: 46px; border: 1px solid var(--trait); background: var(--carte); border-radius: 12px; padding: 0 8px; }
+  #btn-pos-off { margin-left: auto; }
   @media (prefers-reduced-motion: reduce) { summary::after { transition: none; } }
 </style>
 </head>
@@ -141,6 +143,20 @@
       <h2>Cinémas</h2>
       <div class="actions"><button id="tout">Tout afficher</button><button id="aucun">Tout masquer</button></div>
       <div id="liste-cinemas"></div>
+      <h2>Autour d'un point</h2>
+      <p class="aide" style="margin:0 0 6px">Montre seulement les cinémas à moins du rayon choisi d'un point : ta position, ou un point choisi sur la carte.</p>
+      <div class="ligne">
+        <button id="btn-geoloc">Ma position</button>
+        <button id="btn-point-carte">Sur la carte</button>
+        <select id="sel-rayon" aria-label="Rayon de recherche">
+          <option value="500">500 m</option>
+          <option value="1000" selected>1 km</option>
+          <option value="2000">2 km</option>
+          <option value="3000">3 km</option>
+          <option value="5000">5 km</option>
+        </select>
+      </div>
+      <div class="ligne"><span id="pos-etat" class="aide" style="margin:0"></span><button id="btn-pos-off" hidden>Désactiver</button></div>
     </div>
   </div>
 </header>
@@ -265,6 +281,29 @@ const ouverts = new Set(), choix = new Map();
 let masques = new Set();
 try { masques = new Set(JSON.parse(localStorage.getItem("cinemas_masques") || "[]")); } catch (e) {}
 const sauver = () => { try { localStorage.setItem("cinemas_masques", JSON.stringify([...masques])); } catch (e) {} };
+
+/* Position + rayon : filtre les cinémas trop loin du point choisi. */
+let POS = null;
+try { POS = JSON.parse(localStorage.getItem("cinemas_position") || "null"); } catch (e) {}
+const sauverPos = () => { try { localStorage.setItem("cinemas_position", JSON.stringify(POS)); } catch (e) {} };
+let modeChoixPoint = false;
+let marqueurPos = null, cerclePos = null;
+const distance = (lat1, lon1, lat2, lon2) => {
+  const r = Math.PI / 180, d = Math.sin((lat2 - lat1) * r / 2) ** 2 +
+    Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin((lon2 - lon1) * r / 2) ** 2;
+  return 12742000 * Math.asin(Math.sqrt(d));
+};
+const horsRayon = new Set();
+const majRayon = () => {
+  horsRayon.clear();
+  if (!POS || !DATA) return;
+  Object.keys(DATA.cinemas).forEach(id => {
+    const l = LIEUX[id];
+    if (!l || l.lat == null || distance(POS.lat, POS.lon, l.lat, l.lon) > POS.rayon) horsRayon.add(id);
+  });
+};
+const masquesEffectifs = () => POS ? new Set([...masques, ...horsRayon]) : masques;
+const texteDistance = m => m >= 1000 ? (m / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " km" : Math.round(m / 10) * 10 + " m";
 const aujourdhui = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Paris" });
 const maintenant = () => new Date().toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" });
 const couleurA = () => getComputedStyle(document.documentElement).getPropertyValue("--a").trim();
@@ -287,6 +326,7 @@ Promise.all([
   jour = d.jours.includes(auj) ? auj : d.jours[0];
   $("#maj").textContent = "Mis à jour le " + new Date(d.maj).toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
   afficherAlerteMaj(d, etat);
+  majRayon(); etatPosition();
   appliquerTheme(); dessinerJours(); dessinerCinemas(); choisirOnglet(onglet, false);
 }).catch(() => { $("#liste").innerHTML = '<p class="vide">Impossible de charger les séances.</p>'; });
 
@@ -300,6 +340,10 @@ function afficherAlerteMaj(d, etat) {
     msg = "La mise à jour de ce matin a échoué" + (etat.message ? " (" + etat.message + ")" : "") +
           ". Les séances affichées ci-dessous datent du " + dateTxt + ".";
     classe = "rouge";
+  } else if (etat && etat.statut === "partiel") {
+    msg = "La mise à jour de ce matin est incomplète" + (etat.message ? " (" + etat.message + ")" : "") +
+          ". Vérifie tes cinémas habituels avant de sortir.";
+    classe = "orange";
   } else if (Date.now() - dat.getTime() > 30 * 3600 * 1000) {
     msg = "Les séances n'ont pas été rafraîchies depuis le " + dateTxt +
           ". La mise à jour automatique a peut-être un problème.";
@@ -382,9 +426,11 @@ function texteTransport(t, metro) {
 function infosLieu(id) {
   const info = DATA.cinemas[id] || {}, lieu = LIEUX[id] || {};
   const c = el("div", "contenu");
-  [["Adresse", (lieu.adresse || info.adresse || "").replace(/[,\s]*\b\d{5}\b.*$/, "").trim() || "Non disponible"],
+  const lignes = [["Adresse", (lieu.adresse || info.adresse || "").replace(/[,\s]*\b\d{5}\b.*$/, "").trim() || "Non disponible"],
    ["Métro", texteTransport(lieu.metro, true)],
-   ["Bus", texteTransport(lieu.bus, false)]].forEach(([k, v]) => {
+   ["Bus", texteTransport(lieu.bus, false)]];
+  if (POS && lieu.lat != null) lignes.push(["Distance", "à " + texteDistance(distance(POS.lat, POS.lon, lieu.lat, lieu.lon))]);
+  lignes.forEach(([k, v]) => {
     const r = el("div", "info"); r.append(el("b", null, k), el("span", null, v)); c.appendChild(r);
   });
   return c;
@@ -523,7 +569,7 @@ function afficherSuggestions() {
   const zone = $("#liste"); zone.innerHTML = "";
   if (!DATA.suivis) { zone.appendChild(el("p", "vide", "Suggestions pas encore disponibles : relance la mise à jour des séances.")); return; }
   const absents = DATA.absents || [];
-  const liste = construireSuggestions(DATA.seances, DATA.suivis, { masques, aujourdhui: aujourdhui(), h: maintenant() });
+  const liste = construireSuggestions(DATA.seances, DATA.suivis, { masques: masquesEffectifs(), aujourdhui: aujourdhui(), h: maintenant() });
   if (!liste.length) {
     zone.appendChild(el("p", "vide", DATA.suivis.length || absents.length
       ? "Aucun film de ta liste n'est à l'affiche dans tes cinémas cette semaine."
@@ -539,7 +585,7 @@ function afficher() {
   if (onglet === "suggestions") { afficherSuggestions(); return; }
   const auj = jour === aujourdhui();
   const q = norm($("#recherche").value.trim());
-  const o = { jour, auj, q, h: maintenant(), masques, tri, aVenir: auj && $("#futures").checked, cinemas: DATA.cinemas };
+  const o = { jour, auj, q, h: maintenant(), masques: masquesEffectifs(), tri, aVenir: auj && $("#futures").checked, cinemas: DATA.cinemas };
   ctx = { auj };
   const parCinema = onglet === "cinema";
   const groupes = parCinema ? construireParCinema(DATA.seances, o) : construireGroupes(DATA.seances, o);
@@ -580,6 +626,11 @@ async function afficherCarte() {
   catch (e) { msg.textContent = "Impossible de charger la carte (connexion ?)."; msg.hidden = false; return; }
   if (!carte) {
     carte = L.map("carte").setView([48.8566, 2.3522], 12);
+    carte.on("click", e => {
+      if (!modeChoixPoint) return;
+      modeChoixPoint = false;
+      poserPosition(e.latlng.lat, e.latlng.lng);
+    });
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(carte);
     const pts = [];
     Object.keys(DATA.cinemas).forEach(id => {
@@ -609,6 +660,56 @@ document.querySelectorAll("#tri button").forEach(b => b.addEventListener("click"
 }));
 $("#tout").onclick = () => { masques.clear(); sauver(); dessinerCinemas(); visibles = NB_PAGE; afficher(); };
 $("#aucun").onclick = () => { Object.keys(DATA.cinemas).forEach(i => masques.add(i)); sauver(); dessinerCinemas(); afficher(); };
+
+/* ---------- autour d'un point ---------- */
+const selRayon = $("#sel-rayon");
+if (POS && [...selRayon.options].some(o => +o.value === POS.rayon)) selRayon.value = POS.rayon;
+
+function etatPosition() {
+  const s = $("#pos-etat"), off = $("#btn-pos-off");
+  if (!POS) { s.textContent = ""; off.hidden = true; return; }
+  s.textContent = "Séances à moins de " + texteDistance(POS.rayon) + " du point choisi.";
+  off.hidden = false;
+}
+
+function majMarqueurPosition() {
+  if (!carte) return;
+  if (marqueurPos) { carte.removeLayer(marqueurPos); marqueurPos = null; }
+  if (cerclePos) { carte.removeLayer(cerclePos); cerclePos = null; }
+  if (!POS) return;
+  marqueurPos = L.circleMarker([POS.lat, POS.lon], { radius: 7, weight: 2, color: "#0d0b0c", fillColor: "#7cc4ff", fillOpacity: 1 }).addTo(carte);
+  cerclePos = L.circle([POS.lat, POS.lon], { radius: POS.rayon, weight: 1, dashArray: "4 4", color: "#7cc4ff", fillOpacity: 0.06 }).addTo(carte);
+}
+
+function poserPosition(lat, lon) {
+  POS = { lat, lon, rayon: +selRayon.value };
+  sauverPos(); majRayon(); etatPosition(); majMarqueurPosition();
+  visibles = NB_PAGE; afficher();
+}
+
+$("#btn-geoloc").onclick = () => {
+  if (!navigator.geolocation) { $("#pos-etat").textContent = "Géolocalisation indisponible sur cet appareil."; return; }
+  $("#pos-etat").textContent = "Localisation en cours…";
+  navigator.geolocation.getCurrentPosition(
+    p => poserPosition(p.coords.latitude, p.coords.longitude),
+    () => { $("#pos-etat").textContent = "Position refusée ou introuvable."; },
+    { timeout: 10000, maximumAge: 300000 });
+};
+$("#btn-point-carte").onclick = () => {
+  modeChoixPoint = true;
+  $("#pos-etat").textContent = "Clique sur la carte pour placer le point.";
+  choisirOnglet("carte", true);
+};
+$("#btn-pos-off").onclick = () => {
+  POS = null; sauverPos(); majRayon(); etatPosition(); majMarqueurPosition();
+  visibles = NB_PAGE; afficher();
+};
+selRayon.onchange = () => {
+  if (!POS) return;
+  POS.rayon = +selRayon.value;
+  sauverPos(); majRayon(); etatPosition(); majMarqueurPosition();
+  visibles = NB_PAGE; afficher();
+};
 </script>
 </body>
 </html>
