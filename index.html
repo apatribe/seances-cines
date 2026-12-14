@@ -108,6 +108,11 @@
   .vide { color: var(--doux); text-align: center; padding: 40px 0; }
   .plus { justify-self: center; min-height: 48px; border: 1px solid var(--trait); background: var(--carte); border-radius: 999px; padding: 0 22px; margin-top: 4px; }
   .maj { color: var(--doux); font-size: 13px; text-align: center; margin: 18px 16px calc(env(safe-area-inset-bottom, 0px) + 24px); }
+  #alerte-maj { max-width: 760px; margin: 10px 16px 0; padding: 12px 14px; border-radius: 14px;
+                font-size: 15px; line-height: 1.4; display: none; }
+  #alerte-maj.visible { display: block; }
+  #alerte-maj.rouge { background: #3a1215; border: 1px solid #7a2c33; color: #f3c1c6; }
+  #alerte-maj.orange { background: #3a2d12; border: 1px solid #7a5c2c; color: #f3dcc1; }
   @media (prefers-reduced-motion: reduce) { summary::after { transition: none; } }
 </style>
 </head>
@@ -139,6 +144,7 @@
     </div>
   </div>
 </header>
+<div id="alerte-maj" role="alert"></div>
 <main id="liste" role="tabpanel"><p class="vide">Chargement…</p></main>
 <div id="panneau-carte" role="tabpanel" aria-labelledby="t-carte" hidden>
   <div id="carte" role="region" aria-label="Carte des cinémas"></div>
@@ -273,14 +279,34 @@ function appliquerTheme() {
 
 Promise.all([
   fetch("data.json?v=" + Date.now()).then(r => r.json()),
-  fetch("lieux.json?v=" + Date.now()).then(r => r.ok ? r.json() : {}).catch(() => ({}))
-]).then(([d, l]) => {
+  fetch("lieux.json?v=" + Date.now()).then(r => r.ok ? r.json() : {}).catch(() => ({})),
+  fetch("etat.json?v=" + Date.now()).then(r => r.ok ? r.json() : null).catch(() => null)
+]).then(([d, l, etat]) => {
   DATA = d; LIEUX = l || {};
   const auj = aujourdhui();
   jour = d.jours.includes(auj) ? auj : d.jours[0];
   $("#maj").textContent = "Mis à jour le " + new Date(d.maj).toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
+  afficherAlerteMaj(d, etat);
   appliquerTheme(); dessinerJours(); dessinerCinemas(); choisirOnglet(onglet, false);
 }).catch(() => { $("#liste").innerHTML = '<p class="vide">Impossible de charger les séances.</p>'; });
+
+/* Bandeau d'alerte si la mise à jour a échoué ou si les données datent de plus d'un jour. */
+function afficherAlerteMaj(d, etat) {
+  const el = $("#alerte-maj");
+  const dat = new Date(d.maj);
+  const dateTxt = dat.toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
+  let msg = "", classe = "";
+  if (etat && etat.statut === "erreur") {
+    msg = "La mise à jour de ce matin a échoué" + (etat.message ? " (" + etat.message + ")" : "") +
+          ". Les séances affichées ci-dessous datent du " + dateTxt + ".";
+    classe = "rouge";
+  } else if (Date.now() - dat.getTime() > 30 * 3600 * 1000) {
+    msg = "Les séances n'ont pas été rafraîchies depuis le " + dateTxt +
+          ". La mise à jour automatique a peut-être un problème.";
+    classe = "orange";
+  }
+  if (msg) { el.textContent = msg; el.className = "visible " + classe; }
+}
 
 /* ---------- onglets ---------- */
 function choisirOnglet(nom, majHash = true, focus = false) {
