@@ -25,11 +25,13 @@ HEADERS = {
 }
 AFFICHES = {}         # titre du film -> adresse de l'affiche
 DUREES = {}           # titre du film -> durée au format 1h34
+GENRES = {}           # titre du film -> liste de genres
 GEOCODAGE = "https://api-adresse.data.gouv.fr/search/"
 IDFM = "https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/arrets-lignes/records"
 LIEUX_FICHIER = "lieux.json"
 ETAT_FICHIER = "etat.json"
 JOURNAL_FICHIER = "journal.json"
+GENRES_LISTE_FICHIER = "genres_liste.json"
 RAYON = 600           # mètres autour du cinéma pour chercher métro et bus
 _exemple_affiche = [False]
 _diag = [False]
@@ -113,6 +115,9 @@ def seances_salle(id_salle, jour):
             duree = formater_duree(film.get("runtime") or film.get("duration"))
             if duree:
                 DUREES.setdefault(titre, duree)
+            genres_film = extraire_genres(film.get("genre"))
+            if genres_film:
+                GENRES.setdefault(titre, genres_film)
             horaires = res.get("showtimes") or {}
             for cle, version in (("original", "VO"), ("original_st", "VO"),
                                  ("dubbed", "VF"), ("local", "VF"), ("multiple", "VF")):
@@ -128,6 +133,22 @@ def seances_salle(id_salle, jour):
         page += 1
     return infos, seances
 
+
+def extraire_genres(val):
+    """Normalise le champ genre renvoyé par l'API (liste de dicts, liste de textes, ou texte)."""
+    if isinstance(val, dict):
+        val = val.get("name") or val.get("$") or val.get("value")
+    if isinstance(val, list):
+        res = []
+        for x in val:
+            if isinstance(x, dict):
+                x = x.get("name") or x.get("$") or x.get("value")
+            if isinstance(x, str) and x.strip():
+                res.append(x.strip())
+        return res
+    if isinstance(val, str) and val.strip():
+        return [val.strip()]
+    return []
 
 def formater_duree(val):
     """Convertit une durée (texte ou nombre) en '1h34', ou '45 min' si moins d'une heure."""
@@ -318,6 +339,40 @@ def films_suivis(seances, entrees):
         if trouvees:
             res[e] = trouvees
     return res
+
+
+def genres_de_la_liste(entrees):
+    """Genres des films de films.txt, pour suggérer des films similaires.
+    Cherche chaque titre sur Allociné une seule fois puis met en cache
+    (genres_liste.json). Un film introuvable est mis en cache vide."""
+    cache = {}
+    if os.path.exists(GENRES_LISTE_FICHIER):
+        try:
+            with open(GENRES_LISTE_FICHIER, encoding="utf-8") as f:
+                charge = json.load(f)
+            if isinstance(charge, dict):
+                cache = charge
+        except ValueError:
+            cache = {}
+    for e in entrees:
+        if e in cache:
+            continue
+        genres = []
+        txt = get(f"{BASE}/_/search/movies/?q=" + urllib.parse.quote(e) + "&limit=5")
+        time.sleep(PAUSE)
+        try:
+            res = json.loads(txt).get("results") or []
+        except (ValueError, AttributeError):
+            res = []
+        for r in res[:5]:
+            titre = r.get("title") or r.get("originalTitle") or ""
+            if correspond(e, titre):
+                genres = extraire_genres(r.get("genre"))
+                break
+        cache[e] = genres
+    with open(GENRES_LISTE_FICHIER, "w", encoding="utf-8") as f:
+        json.dump(cache, f, ensure_ascii=False)
+    return {e: g for e, g in cache.items() if g}
 
 
 def date_fr(iso):
@@ -571,11 +626,26 @@ def main():
     print(f"Ta liste : {len(entrees)} films, {len(presents)} à l'affiche cette semaine")
     suivis = sorted({s["film"] for ss in presents.values() for s in ss})
     absents = [e for e in entrees if e not in presents]
+    genres_liste = {}
+    try:
+        genres_liste = genres_de_la_liste(entrees)
+    except Exception as e:  # la suggestion de films similaires ne doit rien bloquer
+        print(f"Genres de la liste : erreur ({e})")
+    # Complète avec les genres des films de la liste déjà à l'affiche.
+    for e in entrees:
+        if e in genres_liste:
+            continue
+        for t, g in GENRES.items():
+            if correspond(e, t):
+                genres_liste[e] = g
+                break
+    genres_affiches = {t: g for t, g in GENRES.items() if t in films}
     with open("data.json", "w", encoding="utf-8") as f:
         json.dump({"maj": datetime.now(tz).isoformat(timespec="minutes"), "jours": jours,
                    "cinemas": cinemas, "seances": toutes,
                    "affiches": affiches, "durees": durees,
-                   "suivis": suivis, "absents": absents}, f, ensure_ascii=False)
+                   "suivis": suivis, "absents": absents,
+                   "genres": genres_affiches, "genres_liste": genres_liste}, f, ensure_ascii=False)
     print(f"OK : {len(cinemas)} cinémas, {len(toutes)} séances, "
           f"{len(affiches)} affiches, {len(durees)} durées")
     try:
