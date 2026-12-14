@@ -29,6 +29,7 @@ GEOCODAGE = "https://api-adresse.data.gouv.fr/search/"
 IDFM = "https://data.iledefrance-mobilites.fr/api/explore/v2.1/catalog/datasets/arrets-lignes/records"
 LIEUX_FICHIER = "lieux.json"
 ETAT_FICHIER = "etat.json"
+JOURNAL_FICHIER = "journal.json"
 RAYON = 600           # mètres autour du cinéma pour chercher métro et bus
 _exemple_affiche = [False]
 _diag = [False]
@@ -399,12 +400,28 @@ def surveiller_ugc(sections):
         json.dump({"maj": datetime.now().isoformat(timespec="minutes"), "cinemas": actuel}, f, ensure_ascii=False)
 
 
-def ecrire_etat(statut, message=""):
-    """Écrit etat.json : le site affiche un bandeau si la dernière mise à jour a échoué."""
+def ecrire_etat(statut, message="", details=None):
+    """Écrit etat.json (le site affiche un bandeau si la mise à jour a échoué)
+    et ajoute une entrée au journal, gardé en mémoire sur 90 exécutions."""
     tz = ZoneInfo("Europe/Paris")
+    entree = {"maj": datetime.now(tz).isoformat(timespec="minutes"),
+              "statut": statut, "message": message}
+    if details:
+        entree.update(details)
     with open(ETAT_FICHIER, "w", encoding="utf-8") as f:
-        json.dump({"maj": datetime.now(tz).isoformat(timespec="minutes"),
-                   "statut": statut, "message": message}, f, ensure_ascii=False)
+        json.dump(entree, f, ensure_ascii=False)
+    journal = []
+    if os.path.exists(JOURNAL_FICHIER):
+        try:
+            with open(JOURNAL_FICHIER, encoding="utf-8") as f:
+                charge = json.load(f)
+            if isinstance(charge, list):
+                journal = charge
+        except ValueError:
+            journal = []
+    journal.append(entree)
+    with open(JOURNAL_FICHIER, "w", encoding="utf-8") as f:
+        json.dump(journal[-90:], f, ensure_ascii=False)
 
 def ecrire_alerte(sections):
     """Écrit le titre et le texte de l'e-mail d'alerte (envoyé ensuite par GitHub)."""
@@ -474,6 +491,7 @@ def main():
         sys.exit(1)
 
     cinemas, toutes = {}, []
+    nb_vides = 0
     deja = charger_lieux()
     for id_salle, nom_liste in salles.items():
         infos, s = seances_salle(id_salle, jours[0])
@@ -502,11 +520,27 @@ def main():
                 vus.add(cle)
                 toutes.append(x)
         print(f"{nom} : {len(vus)} séances")
+        if not vus:
+            nb_vides += 1
 
     if not toutes:
         print("ERREUR : aucune séance récupérée.")
         ecrire_etat("erreur", "aucune séance récupérée")
         sys.exit(1)
+
+    # Moisson douteuse ? On garde la dernière version valide de data.json.
+    ancien_nb = len((ancien_data or {}).get("seances") or [])
+    if ancien_nb and len(toutes) < 0.3 * ancien_nb:
+        print(f"ERREUR : seulement {len(toutes)} séances contre {ancien_nb} la veille : données douteuses, data.json inchangé.")
+        ecrire_etat("erreur", f"seulement {len(toutes)} séances contre {ancien_nb} la veille",
+                     {"cinemas": len(cinemas), "seances": len(toutes)})
+        sys.exit(1)
+
+    # Échec partiel : trop de cinémas sans séance, mais les données restent publiables.
+    statut = "ok"
+    if nb_vides * 3 > len(cinemas):
+        statut = "partiel"
+        print(f"Attention : {nb_vides} cinémas sur {len(cinemas)} sans séance")
 
     toutes.sort(key=lambda x: (x["date"], x["heure"], x["film"]))
     films = {x["film"] for x in toutes}
@@ -553,7 +587,10 @@ def main():
             f.write("{}")
     if sections:
         ecrire_alerte(sections)
-    ecrire_etat("ok", f"{len(cinemas)} cinémas, {len(toutes)} séances")
+    message = f"{len(cinemas)} cinémas, {len(toutes)} séances"
+    if statut == "partiel":
+        message += f" ({nb_vides} cinémas sans séance)"
+    ecrire_etat(statut, message, {"cinemas": len(cinemas), "seances": len(toutes)})
 
 
 if __name__ == "__main__":
