@@ -108,13 +108,13 @@
   .vide { color: var(--doux); text-align: center; padding: 40px 0; }
   .plus { justify-self: center; min-height: 48px; border: 1px solid var(--trait); background: var(--carte); border-radius: 999px; padding: 0 22px; margin-top: 4px; }
   .maj { color: var(--doux); font-size: 13px; text-align: center; margin: 18px 16px calc(env(safe-area-inset-bottom, 0px) + 24px); }
+  main h2 { grid-column: 1 / -1; margin: 10px 0 0; font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--doux); font-weight: 600; }
   #alerte-maj { max-width: 760px; margin: 10px 16px 0; padding: 12px 14px; border-radius: 14px;
                 font-size: 15px; line-height: 1.4; display: none; }
   #alerte-maj.visible { display: block; }
   #alerte-maj.rouge { background: #3a1215; border: 1px solid #7a2c33; color: #f3c1c6; }
   #alerte-maj.orange { background: #3a2d12; border: 1px solid #7a5c2c; color: #f3dcc1; }
-  #sel-rayon { min-height: 46px; border: 1px solid var(--trait); background: var(--carte); border-radius: 12px; padding: 0 8px; }
-  #btn-pos-off { margin-left: auto; }
+  #btn-proxy-maj { min-height: 40px; margin-left: auto; border: 1px solid var(--trait); background: var(--carte2); border-radius: 999px; padding: 0 14px; font-size: 15px; }
   @media (prefers-reduced-motion: reduce) { summary::after { transition: none; } }
 </style>
 </head>
@@ -123,7 +123,7 @@
   <div class="onglets" role="tablist" aria-label="Affichage">
     <button role="tab" id="t-film" data-onglet="film" aria-controls="liste">Film</button>
     <button role="tab" id="t-cinema" data-onglet="cinema" aria-controls="liste">Cinéma</button>
-    <button role="tab" id="t-suggestions" data-onglet="suggestions" aria-controls="liste">Suggestions</button>
+    <button role="tab" id="t-suggestions" data-onglet="suggestions" aria-controls="liste" aria-label="Suggestions" title="Suggestions">+</button>
     <button role="tab" id="t-carte" data-onglet="carte" aria-controls="panneau-carte">Carte</button>
   </div>
   <div id="controles">
@@ -143,20 +143,8 @@
       <h2>Cinémas</h2>
       <div class="actions"><button id="tout">Tout afficher</button><button id="aucun">Tout masquer</button></div>
       <div id="liste-cinemas"></div>
-      <h2>Autour d'un point</h2>
-      <p class="aide" style="margin:0 0 6px">Montre seulement les cinémas à moins du rayon choisi d'un point : ta position, ou un point choisi sur la carte.</p>
-      <div class="ligne">
-        <button id="btn-geoloc">Ma position</button>
-        <button id="btn-point-carte">Sur la carte</button>
-        <select id="sel-rayon" aria-label="Rayon de recherche">
-          <option value="500">500 m</option>
-          <option value="1000" selected>1 km</option>
-          <option value="2000">2 km</option>
-          <option value="3000">3 km</option>
-          <option value="5000">5 km</option>
-        </select>
-      </div>
-      <div class="ligne"><span id="pos-etat" class="aide" style="margin:0"></span><button id="btn-pos-off" hidden>Désactiver</button></div>
+      <label class="ligne"><input type="checkbox" id="proxy"> Proxy (cinémas à moins de 1,1 km de ma position)</label>
+      <div class="ligne"><span id="proxy-etat" class="aide" style="margin:0"></span><button id="btn-proxy-maj" hidden>Actualiser</button></div>
     </div>
   </div>
 </header>
@@ -282,12 +270,13 @@ let masques = new Set();
 try { masques = new Set(JSON.parse(localStorage.getItem("cinemas_masques") || "[]")); } catch (e) {}
 const sauver = () => { try { localStorage.setItem("cinemas_masques", JSON.stringify([...masques])); } catch (e) {} };
 
-/* Position + rayon : filtre les cinémas trop loin du point choisi. */
-let POS = null;
-try { POS = JSON.parse(localStorage.getItem("cinemas_position") || "null"); } catch (e) {}
-const sauverPos = () => { try { localStorage.setItem("cinemas_position", JSON.stringify(POS)); } catch (e) {} };
-let modeChoixPoint = false;
-let marqueurPos = null, cerclePos = null;
+/* Proxy : quand il est actif, seules les séances des cinémas à moins de 1100 m
+   de la position enregistrée sont affichées. */
+const PROXY_RAYON = 1100;
+let PROXY = false, POSMA = null;
+try { PROXY = localStorage.getItem("proxy_actif") === "1"; } catch (e) {}
+try { POSMA = JSON.parse(localStorage.getItem("proxy_position") || "null"); } catch (e) {}
+const sauverProxy = () => { try { localStorage.setItem("proxy_actif", PROXY ? "1" : "0"); localStorage.setItem("proxy_position", JSON.stringify(POSMA)); } catch (e) {} };
 const distance = (lat1, lon1, lat2, lon2) => {
   const r = Math.PI / 180, d = Math.sin((lat2 - lat1) * r / 2) ** 2 +
     Math.cos(lat1 * r) * Math.cos(lat2 * r) * Math.sin((lon2 - lon1) * r / 2) ** 2;
@@ -296,13 +285,13 @@ const distance = (lat1, lon1, lat2, lon2) => {
 const horsRayon = new Set();
 const majRayon = () => {
   horsRayon.clear();
-  if (!POS || !DATA) return;
+  if (!PROXY || !POSMA || !DATA) return;
   Object.keys(DATA.cinemas).forEach(id => {
     const l = LIEUX[id];
-    if (!l || l.lat == null || distance(POS.lat, POS.lon, l.lat, l.lon) > POS.rayon) horsRayon.add(id);
+    if (!l || l.lat == null || distance(POSMA.lat, POSMA.lon, l.lat, l.lon) > PROXY_RAYON) horsRayon.add(id);
   });
 };
-const masquesEffectifs = () => POS ? new Set([...masques, ...horsRayon]) : masques;
+const masquesEffectifs = () => PROXY && POSMA ? new Set([...masques, ...horsRayon]) : masques;
 const texteDistance = m => m >= 1000 ? (m / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 1 }) + " km" : Math.round(m / 10) * 10 + " m";
 const aujourdhui = () => new Date().toLocaleDateString("sv-SE", { timeZone: "Europe/Paris" });
 const maintenant = () => new Date().toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" });
@@ -326,7 +315,9 @@ Promise.all([
   jour = d.jours.includes(auj) ? auj : d.jours[0];
   $("#maj").textContent = "Mis à jour le " + new Date(d.maj).toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
   afficherAlerteMaj(d, etat);
-  majRayon(); etatPosition();
+  $("#proxy").checked = PROXY;
+  majRayon(); proxyEtat(PROXY && POSMA ? texteMajPosition() : "");
+  if (PROXY && !POSMA) activerProxy(false);
   appliquerTheme(); dessinerJours(); dessinerCinemas(); choisirOnglet(onglet, false);
 }).catch(() => { $("#liste").innerHTML = '<p class="vide">Impossible de charger les séances.</p>'; });
 
@@ -429,7 +420,7 @@ function infosLieu(id) {
   const lignes = [["Adresse", (lieu.adresse || info.adresse || "").replace(/[,\s]*\b\d{5}\b.*$/, "").trim() || "Non disponible"],
    ["Métro", texteTransport(lieu.metro, true)],
    ["Bus", texteTransport(lieu.bus, false)]];
-  if (POS && lieu.lat != null) lignes.push(["Distance", "à " + texteDistance(distance(POS.lat, POS.lon, lieu.lat, lieu.lon))]);
+  if (PROXY && POSMA && lieu.lat != null) lignes.push(["Distance", "à " + texteDistance(distance(POSMA.lat, POSMA.lon, lieu.lat, lieu.lon))]);
   lignes.forEach(([k, v]) => {
     const r = el("div", "info"); r.append(el("b", null, k), el("span", null, v)); c.appendChild(r);
   });
@@ -532,6 +523,7 @@ function carteSuggestion(f) {
   l1.append("Prochaine séance : " + libelleJour(date1) + " ");
   l1.appendChild(el("b", null, heure1));
   tx.append(l1, el("span", "meta", f.total + " séance" + s(f.total) + (duree(f.titre) ? " · " + duree(f.titre) : "")));
+  if (f.communs) tx.appendChild(el("span", "meta", "Comme ta liste : " + f.communs.join(", ")));
   sm.append(affiche(f.titre), tx);
   d.appendChild(sm);
 
@@ -576,6 +568,51 @@ function afficherSuggestions() {
       : "Ta liste est vide : ajoute des films dans le fichier films.txt de ton dépôt."));
   } else liste.forEach(f => zone.appendChild(carteSuggestion(f)));
   if (absents.length) zone.appendChild(el("p", "aide", "Pas à l'affiche cette semaine : " + absents.join(", ") + "."));
+  const sim = construireSimilaires(DATA.seances, { masques: masquesEffectifs(), aujourdhui: aujourdhui(), h: maintenant() });
+  if (sim.length) {
+    zone.appendChild(el("h2", null, "Films proches de ta liste"));
+    zone.appendChild(el("p", "aide", "Pas dans ta liste, mais du même genre que tes films."));
+    sim.slice(0, 10).forEach(f => zone.appendChild(carteSuggestion(f)));
+  }
+}
+
+// Films à l'affiche qui partagent au moins un genre avec ta liste (films.txt),
+// sans y figurer : suggestions élargies pour l'onglet « + ».
+function construireSimilaires(seances, o) {
+  const genres = DATA.genres || {}, genresListe = DATA.genres_liste || {};
+  const profil = new Set();
+  Object.values(genresListe).forEach(gs => (gs || []).forEach(g => profil.add(norm(g))));
+  if (!profil.size) return [];
+  const refus = [].concat(DATA.suivis || [], DATA.absents || []);
+  const estDeLaListe = t => {
+    const nf = norm(t);
+    return refus.some(e => { const ne = norm(e); return nf === ne || nf.startsWith(ne + " "); });
+  };
+  const films = new Map();
+  for (const s of seances) {
+    if (o.masques.has(s.cinema)) continue;
+    if (s.date < o.aujourdhui || (s.date === o.aujourdhui && s.heure < o.h)) continue;
+    if (estDeLaListe(s.film)) continue;
+    const communs = (genres[s.film] || []).filter(g => profil.has(norm(g)));
+    if (!communs.length) continue;
+    let f = films.get(s.film);
+    if (!f) films.set(s.film, f = { titre: s.film, jours: new Map(), total: 0, premiere: s.date + " " + s.heure, communs });
+    let j = f.jours.get(s.date);
+    if (!j) f.jours.set(s.date, j = new Map());
+    const cle = s.heure + "|" + s.version;
+    let c = j.get(cle);
+    if (!c) j.set(cle, c = { cle, heure: s.heure, version: s.version, cinemas: [] });
+    if (!c.cinemas.includes(s.cinema)) c.cinemas.push(s.cinema);
+    f.total++;
+    if (s.date + " " + s.heure < f.premiere) f.premiere = s.date + " " + s.heure;
+  }
+  const res = [...films.values()].map(f => ({
+    titre: f.titre, total: f.total, premiere: f.premiere, communs: f.communs,
+    jours: [...f.jours.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, m]) => ({
+      date, chips: [...m.values()].sort((a, b) => a.heure.localeCompare(b.heure) || a.version.localeCompare(b.version)) }))
+  }));
+  res.sort((a, b) => b.communs.length - a.communs.length || a.premiere.localeCompare(b.premiere) || cmp(a.titre, b.titre));
+  return res;
 }
 
 /* ---------- affichage des listes ---------- */
@@ -626,11 +663,6 @@ async function afficherCarte() {
   catch (e) { msg.textContent = "Impossible de charger la carte (connexion ?)."; msg.hidden = false; return; }
   if (!carte) {
     carte = L.map("carte").setView([48.8566, 2.3522], 12);
-    carte.on("click", e => {
-      if (!modeChoixPoint) return;
-      modeChoixPoint = false;
-      poserPosition(e.latlng.lat, e.latlng.lng);
-    });
     L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", { maxZoom: 19, attribution: "© OpenStreetMap" }).addTo(carte);
     const pts = [];
     Object.keys(DATA.cinemas).forEach(id => {
@@ -661,55 +693,48 @@ document.querySelectorAll("#tri button").forEach(b => b.addEventListener("click"
 $("#tout").onclick = () => { masques.clear(); sauver(); dessinerCinemas(); visibles = NB_PAGE; afficher(); };
 $("#aucun").onclick = () => { Object.keys(DATA.cinemas).forEach(i => masques.add(i)); sauver(); dessinerCinemas(); afficher(); };
 
-/* ---------- autour d'un point ---------- */
-const selRayon = $("#sel-rayon");
-if (POS && [...selRayon.options].some(o => +o.value === POS.rayon)) selRayon.value = POS.rayon;
-
-function etatPosition() {
-  const s = $("#pos-etat"), off = $("#btn-pos-off");
-  if (!POS) { s.textContent = ""; off.hidden = true; return; }
-  s.textContent = "Séances à moins de " + texteDistance(POS.rayon) + " du point choisi.";
-  off.hidden = false;
+/* ---------- proxy ---------- */
+function proxyEtat(t) {
+  $("#proxy-etat").textContent = t || "";
+  $("#btn-proxy-maj").hidden = !PROXY || !POSMA;
 }
 
-function majMarqueurPosition() {
-  if (!carte) return;
-  if (marqueurPos) { carte.removeLayer(marqueurPos); marqueurPos = null; }
-  if (cerclePos) { carte.removeLayer(cerclePos); cerclePos = null; }
-  if (!POS) return;
-  marqueurPos = L.circleMarker([POS.lat, POS.lon], { radius: 7, weight: 2, color: "#0d0b0c", fillColor: "#7cc4ff", fillOpacity: 1 }).addTo(carte);
-  cerclePos = L.circle([POS.lat, POS.lon], { radius: POS.rayon, weight: 1, dashArray: "4 4", color: "#7cc4ff", fillOpacity: 0.06 }).addTo(carte);
+function activerProxy(silencieux) {
+  if (!navigator.geolocation) {
+    proxyEtat("Géolocalisation indisponible sur cet appareil.");
+    PROXY = false; $("#proxy").checked = false; sauverProxy();
+    return;
+  }
+  if (!silencieux) proxyEtat("Localisation en cours…");
+  navigator.geolocation.getCurrentPosition(p => {
+    POSMA = { lat: p.coords.latitude, lon: p.coords.longitude, maj: new Date().toISOString() };
+    sauverProxy(); majRayon(); proxyEtat("Position à jour.");
+    visibles = NB_PAGE; afficher();
+  }, () => {
+    if (!POSMA) {
+      proxyEtat("Position refusée ou introuvable : Proxy désactivé.");
+      PROXY = false; $("#proxy").checked = false; sauverProxy();
+    } else proxyEtat("Position introuvable : dernière position conservée.");
+  }, { timeout: 10000, maximumAge: 300000 });
 }
 
-function poserPosition(lat, lon) {
-  POS = { lat, lon, rayon: +selRayon.value };
-  sauverPos(); majRayon(); etatPosition(); majMarqueurPosition();
-  visibles = NB_PAGE; afficher();
-}
+const texteMajPosition = () => POSMA && POSMA.maj
+  ? "Position du " + new Date(POSMA.maj).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) + "."
+  : "";
 
-$("#btn-geoloc").onclick = () => {
-  if (!navigator.geolocation) { $("#pos-etat").textContent = "Géolocalisation indisponible sur cet appareil."; return; }
-  $("#pos-etat").textContent = "Localisation en cours…";
-  navigator.geolocation.getCurrentPosition(
-    p => poserPosition(p.coords.latitude, p.coords.longitude),
-    () => { $("#pos-etat").textContent = "Position refusée ou introuvable."; },
-    { timeout: 10000, maximumAge: 300000 });
+$("#proxy").onchange = () => {
+  PROXY = $("#proxy").checked;
+  sauverProxy();
+  if (PROXY) {
+    majRayon();
+    if (POSMA) proxyEtat(texteMajPosition());
+    activerProxy(POSMA != null);
+  } else {
+    horsRayon.clear(); proxyEtat("");
+    visibles = NB_PAGE; afficher();
+  }
 };
-$("#btn-point-carte").onclick = () => {
-  modeChoixPoint = true;
-  $("#pos-etat").textContent = "Clique sur la carte pour placer le point.";
-  choisirOnglet("carte", true);
-};
-$("#btn-pos-off").onclick = () => {
-  POS = null; sauverPos(); majRayon(); etatPosition(); majMarqueurPosition();
-  visibles = NB_PAGE; afficher();
-};
-selRayon.onchange = () => {
-  if (!POS) return;
-  POS.rayon = +selRayon.value;
-  sauverPos(); majRayon(); etatPosition(); majMarqueurPosition();
-  visibles = NB_PAGE; afficher();
-};
+$("#btn-proxy-maj").onclick = () => activerProxy(false);
 </script>
 </body>
 </html>
