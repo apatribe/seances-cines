@@ -23,7 +23,10 @@ jobs:
         run: |
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add data.json liste_cinemas.txt lieux.json ugc_illimite.json etat.json journal.json genres_liste.json
+          # ajout fichier par fichier : un fichier absent ne doit rien bloquer
+          for f in data.json liste_cinemas.txt lieux.json ugc_illimite.json etat.json journal.json genres_liste.json; do
+            [ -f "$f" ] && git add "$f"
+          done
           git diff --cached --quiet || git commit -m "Mise à jour des séances"
           git push
       - name: Publier l'état d'échec
@@ -31,9 +34,18 @@ jobs:
         run: |
           git config user.name "github-actions"
           git config user.email "actions@github.com"
-          git add etat.json journal.json genres_liste.json 2>/dev/null || true
+          for f in etat.json journal.json genres_liste.json; do
+            [ -f "$f" ] && git add "$f"
+          done
           git diff --cached --quiet || git commit -m "Échec de la mise à jour des séances"
-          git push
+          git push || true
+      - name: Diagnostic
+        if: failure()
+        run: |
+          echo "--- etat.json ---"
+          cat etat.json 2>/dev/null || echo "(absent)"
+          echo "--- journal.json (dernière entrée) ---"
+          tail -c 400 journal.json 2>/dev/null || echo "(absent)"
       - name: Envoyer les alertes par e-mail
         env:
           GH_TOKEN: ${{ github.token }}
