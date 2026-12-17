@@ -35,7 +35,10 @@
   .barre input[type=search] { flex: 1; min-width: 0; min-height: 46px; border: 1px solid var(--trait); background: var(--carte); border-radius: 12px; padding: 0 14px; }
   .barre input::placeholder { color: var(--doux); }
   .barre button { min-height: 46px; border: 1px solid var(--trait); background: var(--carte); border-radius: 12px; padding: 0 16px; }
-  .barre button[aria-expanded="true"] { border-color: var(--a); color: var(--a); }
+  .barre button[aria-expanded="true"], .barre button[aria-pressed="true"] { border-color: var(--a); color: var(--a); }
+  .suppr { flex: none; min-height: 0; width: 30px; height: 30px; margin: 0 0 0 4px; padding: 0; border: 0; border-radius: 8px;
+           background: none; color: var(--doux); font-size: 16px; line-height: 1; align-self: center; }
+  .suppr:hover { color: var(--texte); background: var(--carte2); }
 
   #panneau { display: none; margin-top: 10px; background: var(--carte); border: 1px solid var(--trait); border-radius: 14px;
              padding: 6px 14px 12px; max-height: 58vh; overflow-y: auto; }
@@ -130,8 +133,11 @@
     <div class="jours" id="jours" role="group" aria-label="Choisir le jour"></div>
     <div class="barre">
       <input type="search" id="recherche" placeholder="Rechercher un film" aria-label="Rechercher" autocomplete="off">
+      <button id="btn-proxy" aria-pressed="false" title="Cinémas à moins de 1,1 km de ma position">Proxy</button>
+      <button id="btn-remasquer" hidden>Réafficher</button>
       <button id="btn-filtres" aria-expanded="false" aria-controls="panneau">Filtres</button>
     </div>
+    <p id="etat-msg" class="aide" hidden style="margin:6px 0 0"></p>
     <div id="panneau">
       <label class="ligne"><input type="checkbox" id="futures" checked> Séances à venir seulement (aujourd'hui)</label>
       <h2>Trier</h2>
@@ -143,8 +149,6 @@
       <h2>Cinémas</h2>
       <div class="actions"><button id="tout">Tout afficher</button><button id="aucun">Tout masquer</button></div>
       <div id="liste-cinemas"></div>
-      <label class="ligne"><input type="checkbox" id="proxy"> Proxy (cinémas à moins de 1,1 km de ma position)</label>
-      <div class="ligne"><span id="proxy-etat" class="aide" style="margin:0"></span><button id="btn-proxy-maj" hidden>Actualiser</button></div>
     </div>
   </div>
 </header>
@@ -166,7 +170,7 @@ const cmp = (a, b) => a.localeCompare(b, "fr");
 function construireGroupes(seances, o) {
   const films = new Map();
   for (const s of seances) {
-    if (s.date !== o.jour || o.masques.has(s.cinema)) continue;
+    if (s.date !== o.jour || o.masques.has(s.cinema) || o.films.has(s.film)) continue;
     if (o.q && !norm(s.film).includes(o.q)) continue;
     const passee = o.auj && s.heure < o.h;
     if (o.aVenir && passee) continue;
@@ -195,7 +199,7 @@ function construireGroupes(seances, o) {
 function construireParCinema(seances, o) {
   const cins = new Map();
   for (const s of seances) {
-    if (s.date !== o.jour || o.masques.has(s.cinema)) continue;
+    if (s.date !== o.jour || o.masques.has(s.cinema) || o.films.has(s.film)) continue;
     const nom = (o.cinemas[s.cinema] || {}).nom || s.cinema;
     if (o.q && !norm(s.film).includes(o.q) && !norm(nom).includes(o.q)) continue;
     const passee = o.auj && s.heure < o.h;
@@ -231,7 +235,7 @@ function construireParCinema(seances, o) {
 function construireSuggestions(seances, titres, o) {
   const voulus = new Set(titres), films = new Map();
   for (const s of seances) {
-    if (!voulus.has(s.film) || o.masques.has(s.cinema)) continue;
+    if (!voulus.has(s.film) || o.masques.has(s.cinema) || (o.films && o.films.has(s.film))) continue;
     if (s.date < o.aujourdhui || (s.date === o.aujourdhui && s.heure < o.h)) continue;
     let f = films.get(s.film);
     if (!f) films.set(s.film, f = { titre: s.film, jours: new Map(), total: 0, premiere: s.date + " " + s.heure });
@@ -269,6 +273,11 @@ const ouverts = new Set(), choix = new Map();
 let masques = new Set();
 try { masques = new Set(JSON.parse(localStorage.getItem("cinemas_masques") || "[]")); } catch (e) {}
 const sauver = () => { try { localStorage.setItem("cinemas_masques", JSON.stringify([...masques])); } catch (e) {} };
+
+/* Films masqués par la croix (réaffichables via le bouton « Réafficher »). */
+let filmsMasques = new Set();
+try { filmsMasques = new Set(JSON.parse(localStorage.getItem("films_masques") || "[]")); } catch (e) {}
+const sauverFilms = () => { try { localStorage.setItem("films_masques", JSON.stringify([...filmsMasques])); } catch (e) {} };
 
 /* Proxy : quand il est actif, seules les séances des cinémas à moins de 1100 m
    de la position enregistrée sont affichées. */
@@ -315,7 +324,7 @@ Promise.all([
   jour = d.jours.includes(auj) ? auj : d.jours[0];
   $("#maj").textContent = "Mis à jour le " + new Date(d.maj).toLocaleString("fr-FR", { dateStyle: "long", timeStyle: "short" });
   afficherAlerteMaj(d, etat);
-  $("#proxy").checked = PROXY;
+  majBoutonProxy(); majBoutonRemasquer();
   majRayon(); proxyEtat(PROXY && POSMA ? texteMajPosition() : "");
   if (PROXY && !POSMA) activerProxy(false);
   appliquerTheme(); dessinerJours(); dessinerCinemas(); choisirOnglet(onglet, false);
@@ -452,7 +461,7 @@ function carteFilm(f) {
   if (f.terminee) l1.append("Terminé");
   else { l1.append(ctx.auj ? "Prochaine " : "Dès "); l1.appendChild(el("b", null, f.prochaine)); }
   tx.append(l1, el("span", "meta", f.total + " séance" + s(f.total) + (duree(f.titre) ? " · " + duree(f.titre) : "")));
-  sm.append(affiche(f.titre), tx);
+  sm.append(affiche(f.titre), tx, boutonSuppr(f.titre));
   d.appendChild(sm);
 
   const corps = el("div", "corps"), chips = el("div", "chips");
@@ -524,7 +533,7 @@ function carteSuggestion(f) {
   l1.appendChild(el("b", null, heure1));
   tx.append(l1, el("span", "meta", f.total + " séance" + s(f.total) + (duree(f.titre) ? " · " + duree(f.titre) : "")));
   if (f.communs) tx.appendChild(el("span", "meta", "Comme ta liste : " + f.communs.join(", ")));
-  sm.append(affiche(f.titre), tx);
+  sm.append(affiche(f.titre), tx, boutonSuppr(f.titre));
   d.appendChild(sm);
 
   const corps = el("div", "corps");
@@ -561,14 +570,14 @@ function afficherSuggestions() {
   const zone = $("#liste"); zone.innerHTML = "";
   if (!DATA.suivis) { zone.appendChild(el("p", "vide", "Suggestions pas encore disponibles : relance la mise à jour des séances.")); return; }
   const absents = DATA.absents || [];
-  const liste = construireSuggestions(DATA.seances, DATA.suivis, { masques: masquesEffectifs(), aujourdhui: aujourdhui(), h: maintenant() });
+  const liste = construireSuggestions(DATA.seances, DATA.suivis, { masques: masquesEffectifs(), films: filmsMasques, aujourdhui: aujourdhui(), h: maintenant() });
   if (!liste.length) {
     zone.appendChild(el("p", "vide", DATA.suivis.length || absents.length
       ? "Aucun film de ta liste n'est à l'affiche dans tes cinémas cette semaine."
       : "Ta liste est vide : ajoute des films dans le fichier films.txt de ton dépôt."));
   } else liste.forEach(f => zone.appendChild(carteSuggestion(f)));
   if (absents.length) zone.appendChild(el("p", "aide", "Pas à l'affiche cette semaine : " + absents.join(", ") + "."));
-  const sim = construireSimilaires(DATA.seances, { masques: masquesEffectifs(), aujourdhui: aujourdhui(), h: maintenant() });
+  const sim = construireSimilaires(DATA.seances, { masques: masquesEffectifs(), films: filmsMasques, aujourdhui: aujourdhui(), h: maintenant() });
   if (sim.length) {
     zone.appendChild(el("h2", null, "Films proches de ta liste"));
     zone.appendChild(el("p", "aide", "Pas dans ta liste, mais du même genre que tes films."));
@@ -592,7 +601,7 @@ function construireSimilaires(seances, o) {
   for (const s of seances) {
     if (o.masques.has(s.cinema)) continue;
     if (s.date < o.aujourdhui || (s.date === o.aujourdhui && s.heure < o.h)) continue;
-    if (estDeLaListe(s.film)) continue;
+    if (estDeLaListe(s.film) || (o.films && o.films.has(s.film))) continue;
     const communs = (genres[s.film] || []).filter(g => profil.has(norm(g)));
     if (!communs.length) continue;
     let f = films.get(s.film);
@@ -622,7 +631,7 @@ function afficher() {
   if (onglet === "suggestions") { afficherSuggestions(); return; }
   const auj = jour === aujourdhui();
   const q = norm($("#recherche").value.trim());
-  const o = { jour, auj, q, h: maintenant(), masques: masquesEffectifs(), tri, aVenir: auj && $("#futures").checked, cinemas: DATA.cinemas };
+  const o = { jour, auj, q, h: maintenant(), masques: masquesEffectifs(), films: filmsMasques, tri, aVenir: auj && $("#futures").checked, cinemas: DATA.cinemas };
   ctx = { auj };
   const parCinema = onglet === "cinema";
   const groupes = parCinema ? construireParCinema(DATA.seances, o) : construireGroupes(DATA.seances, o);
@@ -693,27 +702,30 @@ document.querySelectorAll("#tri button").forEach(b => b.addEventListener("click"
 $("#tout").onclick = () => { masques.clear(); sauver(); dessinerCinemas(); visibles = NB_PAGE; afficher(); };
 $("#aucun").onclick = () => { Object.keys(DATA.cinemas).forEach(i => masques.add(i)); sauver(); dessinerCinemas(); afficher(); };
 
-/* ---------- proxy ---------- */
+/* ---------- proxy (bouton de la barre) + films masqués ---------- */
+const majBoutonProxy = () => { const b = $("#btn-proxy"); b.setAttribute("aria-pressed", PROXY); b.title = PROXY ? "Proxy actif : cinémas à moins de 1,1 km" : "Cinémas à moins de 1,1 km de ma position"; };
+
 function proxyEtat(t) {
-  $("#proxy-etat").textContent = t || "";
-  $("#btn-proxy-maj").hidden = !PROXY || !POSMA;
+  const e = $("#etat-msg");
+  e.textContent = t || "";
+  e.hidden = !t;
 }
 
 function activerProxy(silencieux) {
   if (!navigator.geolocation) {
     proxyEtat("Géolocalisation indisponible sur cet appareil.");
-    PROXY = false; $("#proxy").checked = false; sauverProxy();
+    PROXY = false; majBoutonProxy(); sauverProxy();
     return;
   }
   if (!silencieux) proxyEtat("Localisation en cours…");
   navigator.geolocation.getCurrentPosition(p => {
     POSMA = { lat: p.coords.latitude, lon: p.coords.longitude, maj: new Date().toISOString() };
-    sauverProxy(); majRayon(); proxyEtat("Position à jour.");
+    sauverProxy(); majRayon(); proxyEtat("Position à jour."); majBoutonProxy();
     visibles = NB_PAGE; afficher();
   }, () => {
     if (!POSMA) {
       proxyEtat("Position refusée ou introuvable : Proxy désactivé.");
-      PROXY = false; $("#proxy").checked = false; sauverProxy();
+      PROXY = false; majBoutonProxy(); sauverProxy();
     } else proxyEtat("Position introuvable : dernière position conservée.");
   }, { timeout: 10000, maximumAge: 300000 });
 }
@@ -722,9 +734,9 @@ const texteMajPosition = () => POSMA && POSMA.maj
   ? "Position du " + new Date(POSMA.maj).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }) + "."
   : "";
 
-$("#proxy").onchange = () => {
-  PROXY = $("#proxy").checked;
-  sauverProxy();
+$("#btn-proxy").onclick = () => {
+  PROXY = !PROXY;
+  sauverProxy(); majBoutonProxy();
   if (PROXY) {
     majRayon();
     if (POSMA) proxyEtat(texteMajPosition());
@@ -734,7 +746,30 @@ $("#proxy").onchange = () => {
     visibles = NB_PAGE; afficher();
   }
 };
-$("#btn-proxy-maj").onclick = () => activerProxy(false);
+
+/* Films masqués par la croix : bouton « Réafficher » pour les faire revenir tous. */
+const majBoutonRemasquer = () => {
+  const n = filmsMasques.size, b = $("#btn-remasquer");
+  b.hidden = !n;
+  b.textContent = "Réafficher" + (n ? " (" + n + ")" : "");
+  b.title = n ? "Rendre visibles tous les films masqués" : "";
+};
+$("#btn-remasquer").onclick = () => {
+  filmsMasques.clear(); sauverFilms(); majBoutonRemasquer();
+  visibles = NB_PAGE; afficher();
+};
+const cacherFilm = titre => {
+  filmsMasques.add(titre); sauverFilms(); majBoutonRemasquer();
+  visibles = NB_PAGE; afficher();
+};
+const boutonSuppr = titre => {
+  const b = el("button", "suppr", "✕");
+  b.type = "button";
+  b.title = "Masquer ce film";
+  b.setAttribute("aria-label", "Masquer " + titre);
+  b.onclick = e => { e.preventDefault(); e.stopPropagation(); cacherFilm(titre); };
+  return b;
+};
 </script>
 </body>
 </html>
